@@ -20,6 +20,8 @@ _DEFERRED_REASONS = frozenset({
     "no_unresolved_arp_candidate", "ambiguous_arp_candidates",
     "no_plaintext_websocket_upgrade", "secure_or_opaque_traffic",
     "provisional_redirect_unproven",
+    "charger_connection_timeout", "websocket_session_unproven",
+    "already_connected_without_adaptation",
 })
 _MAX_PASSIVE_RETRY_SECONDS = 60.0
 
@@ -93,6 +95,10 @@ def _wait_then_discover(*, data_dir: str | Path, runtime_dir: str | Path, persis
     )
     receipt = getattr(result, "receipt", None)
     charger_id = getattr(result, "charger_id", None)
+    if receipt is None and charger_id and getattr(result, "status", None) == "already_connected":
+        # A direct CSMS connection is not proof of a redirect. The core returned
+        # before claiming an address or installing a rule; retry passively.
+        raise RuntimeError("already_connected_without_adaptation")
     if receipt is None or charger_id is None:
         raise RuntimeError("discovery_did_not_produce_proven_adaptation")
     _reject_known_lab_destination(receipt)
