@@ -1,4 +1,4 @@
-from ocpp_csms.rfid.authorization import authorize_rfid, load_rfid_authorization
+from ocpp_csms.rfid.authorization import load_rfid_authorization
 
 
 def test_missing_file_allows_all(tmp_path):
@@ -6,7 +6,7 @@ def test_missing_file_allows_all(tmp_path):
 
     assert policy.allow_all is True
     assert policy.source is None
-    assert authorize_rfid(tmp_path, "anything") == "Accepted"
+    assert load_rfid_authorization(tmp_path).status("anything") == "Accepted"
 
 
 def test_one_rfid_per_line_is_valid_allow_list(tmp_path):
@@ -16,8 +16,8 @@ def test_one_rfid_per_line_is_valid_allow_list(tmp_path):
 
     assert policy.valid is True
     assert set(policy.entries) == {"CARD-A", "CARD-B"}
-    assert authorize_rfid(tmp_path, "CARD-A") == "Accepted"
-    assert authorize_rfid(tmp_path, "CARD-X") == "Invalid"
+    assert load_rfid_authorization(tmp_path).status("CARD-A") == "Accepted"
+    assert load_rfid_authorization(tmp_path).status("CARD-X") == "Invalid"
 
 
 def test_optional_header_can_reorder_columns(tmp_path):
@@ -30,7 +30,7 @@ def test_optional_header_can_reorder_columns(tmp_path):
 
     assert policy.entries["CARD-A"].name == "Alice"
     assert policy.entries["CARD-A"].enabled is True
-    assert authorize_rfid(tmp_path, "CARD-B") == "Blocked"
+    assert load_rfid_authorization(tmp_path).status("CARD-B") == "Blocked"
 
 
 def test_headerless_extended_rows_use_fixed_order(tmp_path):
@@ -42,7 +42,7 @@ def test_headerless_extended_rows_use_fixed_order(tmp_path):
     policy = load_rfid_authorization(tmp_path)
 
     assert policy.entries["CARD-A"].name == "Alice"
-    assert authorize_rfid(tmp_path, "CARD-B") == "Blocked"
+    assert load_rfid_authorization(tmp_path).status("CARD-B") == "Blocked"
 
 
 def test_blank_lines_comments_and_utf8_bom_are_tolerated(tmp_path):
@@ -67,4 +67,4 @@ def test_duplicate_or_malformed_file_is_invalid_and_blocks(tmp_path):
 
     assert policy.valid is False
     assert "duplicate RFID" in (policy.error or "")
-    assert authorize_rfid(tmp_path, "CARD-A") == "Blocked"
+    assert load_rfid_authorization(tmp_path).status("CARD-A") == "Blocked"

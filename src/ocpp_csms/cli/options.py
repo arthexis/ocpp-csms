@@ -18,8 +18,6 @@ def add_json(parser: argparse.ArgumentParser, *, help: str = "Print JSON output"
     return parser.add_argument("-j", "--json", action="store_true", help=help)
 
 
-def add_limit(parser: argparse.ArgumentParser, **kwargs):
-    return parser.add_argument("-n", "--limit", type=int, **kwargs)
 
 
 def add_time_bounds(parser: argparse.ArgumentParser, *, since_help: str = "Lower timestamp bound", until_help: str = "Upper timestamp bound"):

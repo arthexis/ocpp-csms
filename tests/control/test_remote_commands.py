@@ -151,13 +151,13 @@ async def test_orphan_and_conflicting_evidence_cannot_create_live_occupancy(tmp_
     from ocpp_csms.evidence.store import EventStore
     from ocpp_csms.server import CSMSServer
 
-    archive = TransactionArchive(tmp_path)
-    await archive.meter_values("charger-b", {
+    store = EventStore(tmp_path)
+    store.commit_transaction_evidence("charger-b", "MeterValues", {
         "transaction_id": 900000, "connector_id": 2,
         "meter_value": [{"timestamp": "2026-10-02T12:01:00Z",
                          "sampled_value": [{"value": "100"}]}],
     })
-    await archive.stop("charger-b", {
+    store.commit_transaction_evidence("charger-b", "StopTransaction", {
         "transaction_id": 900000, "meter_stop": 200,
         "timestamp": "2026-10-02T12:02:00Z",
     })

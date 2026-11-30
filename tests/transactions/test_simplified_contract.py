@@ -199,8 +199,8 @@ async def test_monotonic_ids_survive_restart_with_incomplete_sessions(tmp_path):
 @pytest.mark.asyncio
 async def test_unknown_evidence_does_not_advance_allocator_across_restart(tmp_path):
     archive = TransactionArchive(tmp_path)
-    await archive.meter_values(CP, meter(100000))
-    await archive.stop(CP, stop(100001))
+    EventStore(tmp_path).commit_transaction_evidence(CP, "MeterValues", meter(100000))
+    EventStore(tmp_path).commit_transaction_evidence(CP, "StopTransaction", stop(100001))
     restarted = TransactionArchive(tmp_path)
     assert await commit_start_with_diagnostics(restarted, CP, start()) == 1
 
@@ -246,10 +246,11 @@ async def test_identical_stop_retry_does_not_change_observed_stop(tmp_path):
     archive = TransactionArchive(tmp_path)
     transaction_id = await commit_start_with_diagnostics(archive, CP, start())
     observed = stop(transaction_id)
-    await archive.stop(CP, observed)
-    await archive.stop(CP, observed)
+    EventStore(tmp_path).commit_transaction_evidence(CP, "StopTransaction", observed)
+    EventStore(tmp_path).commit_transaction_evidence(CP, "StopTransaction", observed)
     record = next(row for row in archives(tmp_path) if row["transaction_id"] == transaction_id)
-    assert record["stop"] == observed
+    assert record["stop"] is None
+    assert TransactionQuery(tmp_path).get(transaction_id).record["stop"] == observed
     assert unresolved(tmp_path) == []
 
 
@@ -434,4 +435,3 @@ def test_orphan_external_id_not_adopted_after_restart(tmp_path):
             "SELECT transaction_id, charger_id FROM transactions ORDER BY transaction_id"
         ).fetchall() == [(1, CP)]
         assert db.execute("SELECT charger_id, transaction_id FROM events WHERE action = 'StopTransaction'").fetchone() == ("charger-b", 12345)
-

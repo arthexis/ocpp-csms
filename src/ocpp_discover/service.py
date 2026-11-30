@@ -8,8 +8,14 @@ import time
 from pathlib import Path
 
 from ocpp_discover import diagnosis, first_contact as discover, handoff, reconcile, routed_http_policy, routed_http_runtime
-from ocpp_discover.lab_provenance_contract import _LAB_NETWORKS
 from ocpp_csms.install_cutover import connection_markers, wait_for_reconnect
+
+_LAB_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in (
+    "198.18.0.0/15",       # Benchmark / isolated test destinations
+    "192.0.2.0/24",        # TEST-NET-1
+    "198.51.100.0/24",     # TEST-NET-2
+    "203.0.113.0/24",      # TEST-NET-3
+))
 
 _DEFAULT_PERSISTENT_DIR = "/var/lib/ocpp-discover"
 _DEFAULT_RUNTIME_DIR = "/run/ocpp-discover"

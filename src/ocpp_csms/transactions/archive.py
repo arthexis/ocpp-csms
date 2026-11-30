@@ -35,32 +35,8 @@ def _safe_charge_point_id(charge_point_id: str) -> str:
     return cleaned or "charger"
 
 
-def _parse_time(value: Any) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def _payload_time(payload: dict[str, Any]) -> datetime | None:
-    direct = _parse_time(payload.get("timestamp"))
-    if direct is not None:
-        return direct
-    meter_values = payload.get("meter_value")
-    if not isinstance(meter_values, list):
-        return None
-    timestamps = [_parse_time(entry.get("timestamp")) for entry in meter_values if isinstance(entry, dict)]
-    timestamps = [value for value in timestamps if value is not None]
-    return min(timestamps) if timestamps else None
-
-
 class TransactionArchive:
-    """Human-readable, append-friendly JSON transaction persistence."""
+    """Optional JSON projection of committed starts; SQLite owns subsequent evidence."""
 
     def __init__(self, data_dir: str | Path | None = None) -> None:
         self.data_dir = Path(data_dir).expanduser() if data_dir else default_data_dir()
@@ -107,74 +83,6 @@ class TransactionArchive:
             path = self._path_for(transaction_id, charge_point_id, payload)
             self._write(path, record)
             self._paths[transaction_id] = path
-
-    async def meter_values(self, charge_point_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        async with self._lock:
-            transaction_id = payload.get("transaction_id")
-            if transaction_id is None:
-                return None
-            transaction_id = int(transaction_id)
-            loaded = self._load_existing(transaction_id, charge_point_id, payload, message_type="MeterValues")
-            if loaded[0] is None:
-                return loaded[2]
-            path, record, decision = loaded
-            received_at = utc_now_iso()
-            meter_values = record.setdefault("meter_values", [])
-            received_times = record.setdefault("meter_values_received_at", [])
-            while len(received_times) < len(meter_values):
-                received_times.append(None)
-            meter_values.append(payload)
-            received_times.append(received_at)
-            record["updated_at"] = received_at
-            self._write(path, record)
-            return decision
-
-    async def stop(self, charge_point_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        async with self._lock:
-            transaction_id = int(payload["transaction_id"])
-            loaded = self._load_existing(transaction_id, charge_point_id, payload, message_type="StopTransaction")
-            if loaded[0] is None:
-                return loaded[2]
-            path, record, decision = loaded
-            received_at = utc_now_iso()
-            record["stop"] = payload
-            record["stop_received_at"] = received_at
-            record["status"] = "stopped"
-            record["updated_at"] = received_at
-            self._write(path, record)
-            return decision
-
-    def _load_existing(self, transaction_id: int, charge_point_id: str, payload: dict[str, Any], *, message_type: str) -> tuple[Path | None, dict[str, Any] | None, dict[str, Any] | None]:
-        """Only use an existing diagnostic record; never reconstruct a transaction."""
-        path = self._paths.get(transaction_id)
-        if path is None or not path.exists():
-            return None, None, None
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None, None, None
-        reason = self._conflict_reason(record, charge_point_id, payload)
-        if reason is not None:
-            # Authoritative orphan/conflicting evidence is already in SQLite.
-            return None, None, None
-        return path, record, None
-
-    def _conflict_reason(self, record: dict[str, Any], charge_point_id: str, payload: dict[str, Any]) -> str | None:
-        existing_charge_point = record.get("charge_point_id")
-        if isinstance(existing_charge_point, str) and existing_charge_point != charge_point_id:
-            return "charge_point_mismatch"
-        start = record.get("start")
-        if not isinstance(start, dict):
-            return None
-        existing_connector = start.get("connector_id")
-        incoming_connector = payload.get("connector_id")
-        if existing_connector is not None and incoming_connector is not None and int(existing_connector) != int(incoming_connector):
-            return "connector_mismatch"
-        start_time = _parse_time(start.get("timestamp"))
-        incoming_time = _payload_time(payload)
-        if start_time is not None and incoming_time is not None and incoming_time < start_time:
-            return "message_predates_local_start"
-        return None
 
     def _path_for(self, transaction_id: int, charge_point_id: str, payload: dict[str, Any]) -> Path:
         day_dir = self.transactions_dir / _transaction_date(payload)

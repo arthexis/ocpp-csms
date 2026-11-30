@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 import pytest
 from ocpp_csms.transactions import analysis
-from ocpp_csms.cli.txn_explain import parse_explain
+from ocpp_csms.cli.transactions import build_txn_operations_parser
 
 
 def _view(*, state="open", start=True, stop=False, first=100, last=110):
@@ -51,5 +51,5 @@ def test_overlapping_open_transactions(monkeypatch):
 
 
 def test_explain_parser_and_context():
-    args = parse_explain(["42", "--context", "5", "--json"], data_dir="/data")
-    assert (args.transaction_id, args.context, args.json, args.data_dir) == (42, 5, True, "/data")
+    args = build_txn_operations_parser().parse_args(["explain", "42", "--context", "5", "--json"])
+    assert (args.transaction_id, args.context, args.json) == (42, 5, True)

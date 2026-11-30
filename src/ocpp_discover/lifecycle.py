@@ -28,9 +28,6 @@ def prepare_persistent_state_report(
     }
 
 
-def prepare_persistent_state(*, persistent_dir: str | Path = DEFAULT_PERSISTENT_DIR) -> str:
-    """Validate existing Discover state and establish static Debian nftables integration."""
-    return str(prepare_persistent_state_report(persistent_dir=persistent_dir)["state"])
 
 
 def remove_persistent_state(*, persistent_dir: str | Path = DEFAULT_PERSISTENT_DIR) -> tuple[Path, ...]:

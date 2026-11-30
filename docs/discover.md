@@ -1,0 +1,212 @@
+# Charger discovery and network adaptation
+
+[Operator handbook](operations.md)
+
+For fixed plaintext endpoints on dedicated Ethernet. Observe before changing networking.
+
+## First-response checks
+
+```sh
+systemctl status ocpp-discover --no-pager
+ocpp-discover status --json
+ocpp-csms status
+ocpp-csms inspect --all --offline
+```
+
+Compare expected adaptation, persistent configuration and current evidence.
+Do not clear a receipt because a charger is absent. Escalate foreign rules,
+ambiguous session proof or storage mismatch; see [recovery](recovery.md).
+
+## OCPP Discover
+
+OCPP Discover is the resident network-adaptation companion for chargers whose configured plaintext OCPP endpoint cannot easily be changed.
+
+The installed operator surface is:
+
+```text
+ocpp-discover status [--json]
+ocpp-discover diagnostics [--json]
+ocpp-discover run ...
+ocpp-discover cleanup --state-dir /run/ocpp-discover
+ocpp-discover service ...
+```
+
+`status` is cheap and read-only. `diagnostics` compares the proven endpoint with persistent and live nftables state and may require root because Discover's durable state is root-owned.
+
+Normal appliance operation does not require manually running discovery. `service` is the resident systemd entry point.
+
+### Discover truth model
+
+Discover keeps three distinct kinds of truth:
+
+```text
+expected     /var/lib/ocpp-discover/discovered.json
+configured   /etc/ocpp-discover/nftables.conf
+observed     current charger traffic and CSMS evidence
+```
+
+`discovered.json` records the adaptation that was actually proven. It is ownership/evidence, not health state.
+
+The persistent nftables fragment contains the exact narrow redirect that should exist after reboot. Debian loads that fragment normally; Discover does not replay the global ruleset or restart nftables at runtime.
+
+### Installed storage and startup validation
+
+The Ansible-managed CSMS storage root (normally `~/ocpp-csms-data`) is **not**
+necessarily the running evidence database directory. The CSMS role selects a
+versioned service directory under `schemas/<version>` and assigns it to
+`ocpp_csms_service_data_dir`; Discover takes its `ocpp_discover_data_dir`
+from that selected value, not an independent parent fallback. A prepared
+schema directory is a candidate until the running CSMS writer and installed
+unit establish which directory is active. Do not hardcode schema 8.
+
+Before installing Discover integration, Ansible requires matching selected
+CSMS/Discover directories and calls the read-only
+`ocpp_discover.storage_contract` validator. It checks the live CSMS
+`MainPID` and its unambiguous `serve --data-dir`, the real directory and
+the existing readable SQLite evidence database, including essential event and
+session-link tables and a valid schema version. The Discover unit repeats that
+check with `ExecStartPre` on startup/restart, failing before capture or new
+redirect work when the storage contract cannot be established. Validation
+does not initialize or migrate SQLite, and failure does not authorize
+discarding Discover's existing persistent adaptation or firewall state.
+
+An enabled or active `ocpp-discover.service` is **not** proof of correct
+field connectivity. Compare the installed revision and both effective
+service configurations with actual runtime health before claiming a deployed
+fix. A merged source change alone does not establish that a particular node has
+been upgraded. The storage validation runs on startup, not continuously.
+
+### First discovery
+
+When no proven adaptation exists, Discover waits for qualifying first-contact evidence.
+
+On a properly isolated charger-facing interface, two matching SYN attempts
+within 30 seconds to a non-local IPv4 TCP/80 destination can select one
+**temporary**, exact-interface/source/destination/port redirect when routed
+HTTP is explicitly authorized. Traffic must actually reach this host (for
+example, by the charger's gateway configuration). A SYN is not OCPP proof:
+unrelated HTTP could be disrupted during the temporary redirect. Never
+authorize this on a shared general-purpose HTTP network. Local SSH, HTTPS
+and TLS/WSS traffic must not be intercepted.
+
+**Routed plaintext TCP/80 is enabled by default** for the Discover
+service's configured charger-facing physical Ethernet interface when no policy
+file exists. The legacy `OCPP_DISCOVER_ALLOW_ROUTED_HTTP_80` environment
+variable does not grant authority. An existing private policy file at
+`/etc/ocpp-discover/routed-http-policy.json` takes precedence: v1 requires
+`version: 1`, boolean `enabled`, and exact `interface`. The optional
+legacy boolean `dedicated_charger_network_verified` is accepted but no
+longer grants or blocks permission. An explicit `enabled: false` remains
+disabled. Invalid/malformed/untrusted policy fails closed, and the policy
+loader retains root ownership, mode `0600`, no-follow and ancestor checks.
+
+At runtime, permission additionally requires a readable, active physical
+Ethernet interface with the configured name; the kernel `ifindex` is pinned
+and reread immediately before applying a provisional redirect. Kernel
+observations do not prove external peer exclusivity and are not used as an
+impossible mandatory gate. The selected interface must be charger-facing;
+no management interface or route is automatically modified. Existing strict
+TCP/80 matching and session evidence checks still apply. Unexpected errors
+remain visible, while inconclusive first-contact evidence is deferred with
+bounded exponential backoff (maximum 60 seconds per delay).
+
+Known benchmark and documentation-only destination ranges are blocked from
+field persistence as defense in depth. **This does not by itself isolate a
+synthetic replay or prove physical origin.** Use a disposable CSMS database and isolated network/firewall fixtures for
+synthetic runs. An explicitly authorized trusted canary may run bounded local
+integration tests without production data or shared network mutation; the
+optional namespace sandbox has its own stricter isolation requirements.
+The physical EV Ready connection, forwarding and reboot recovery remain
+unverified on the actual EV Ready installation.
+
+After a provisional redirect, Discover must observe the matching plaintext
+WebSocket upgrade and charger path identity, correlate its source TCP peer
+with **one unambiguous** CSMS session, and find a fresh inbound OCPP event
+linked to that session after the pre-redirect watermark. A charger identity
+or SYN alone cannot prove the observed connection. Missing/legacy session
+links, reused peer tuples, timeouts and mismatches are not accepted as
+session proof. The temporary redirect is removed on unsuccessful proof;
+see [Provisional WebSocket session evidence](#provisional-websocket-session-evidence)
+for the limits of this correlation.
+
+The earlier provisional redirect for a host-local TCP/8888 endpoint is disabled by default because unrelated local probes can select it. An operator who has isolated that network and confirmed the endpoint can explicitly set `OCPP_DISCOVER_ALLOW_LOCAL_8888=1` in the Discover service environment. This does not enable local port 80, SSH or TLS interception. Existing proven persistent adaptations remain governed by their own validation and recovery flow.
+
+If no usable TCP destination exists, discovery may fall back to repeated unresolved ARP evidence and temporarily claim only the required address as an additive `/32` while diagnosing the endpoint.
+
+A successful candidate must be proven by fresh CSMS connection and fresh inbound OCPP before Discover writes both:
+
+```text
+/var/lib/ocpp-discover/discovered.json
+/etc/ocpp-discover/nftables.conf
+```
+
+Temporary state is rolled back on failure. TLS/WSS traffic is opaque and is refused rather than guessed.
+
+### Passive TLS endpoint observation
+
+`sudo ocpp-discover tls-observe --interface eth0 --seconds 15` captures a bounded
+sample of TCP traffic and reports candidate TLS ClientHello endpoints as JSON.
+For offline inspection use `ocpp-discover tls-observe --pcap capture.pcap`
+(classic Ethernet pcap format). The observer extracts source/destination
+IPv4 addresses and ports, plaintext SNI when present, ALPN, and offered TLS
+versions. TCP segments and TLS handshake fragments across records are joined
+before parsing. This is **observation-only**: no address claims, redirects,
+TLS interception, or durable adaptation changes. TLS candidates are **not**
+proof of WSS, OCPP, or a successful charger connection. Missing/encrypted SNI
+cannot be recovered; IPv6, pcapng, and IP-fragment reassembly are not yet
+supported.
+
+### Reconciliation
+
+Once an adaptation is proven, charger absence never authorizes mutation. Discover waits passively for evidence.
+
+Positive contradictory plaintext endpoint evidence may trigger reconciliation only when charging is inactive. Reconciliation changes only Discover-owned networking, requires fresh reconnect/OCPP proof, and restores the previous proven adaptation if proof fails.
+
+### Discover ownership
+
+Discover owns only:
+
+```text
+/etc/ocpp-discover/nftables.conf
+/var/lib/ocpp-discover/discovered.json
+/run/ocpp-discover/
+/etc/systemd/system/ocpp-discover.service
+```
+
+Runtime discovery never edits the global `/etc/nftables.conf` file and never flushes or replaces unrelated nftables state.
+
+Appliance installation provides the runtime tools Discover needs:
+
+```text
+tcpdump
+nftables
+iproute2
+```
+
+### Provisional WebSocket session evidence
+
+CSMS records a random per-WebSocket `session_id` and the observed remote
+TCP IP/port in `discovery_sessions`. Each inbound OCPP event, including
+atomically persisted StartTransaction, StopTransaction and MeterValues,
+is linked to that session through `discovery_event_sessions`. The
+additive evidence tables are initialized idempotently alongside SQLite
+schema v8 without changing `PRAGMA user_version` or historical event rows.
+Historical unlinked events **cannot** prove a new discovery session.
+
+For a temporary redirect, Discover captures a matching plaintext WebSocket
+upgrade, source IP/port and charger path identity. It first snapshots the
+inbound-event watermark. The SQLite proof requires **exactly one** matching
+`discovery_sessions` row for the observed charger/peer tuple and at least
+one later inbound event joined through `discovery_event_sessions` to
+that same session, peer IP/port and charger ID. Concurrent sessions with
+the same charger ID but different peer ports cannot cross-prove; duplicate
+matching tuples (including port reuse) are ambiguous and rejected.
+Missing legacy tables/linkage and absent fresh events fail closed.
+
+This is **observed transport peer/session correlation**, not cryptographic
+identity or independent physical-charger attribution. A proxy or source NAT
+that rewrites the source peer tuple prevents this proof and must not be
+bypassed. TCP port reuse, incomplete plaintext upgrades and captures that
+cannot establish the peer remain limitations. Successful source-level
+tests do not establish an installed node's revision, network isolation or
+physical EV Ready field acceptance.

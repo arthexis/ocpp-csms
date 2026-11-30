@@ -206,8 +206,6 @@ class EventStore:
                      transaction_id, charger_id),
                 )
 
-    def record_transaction_stop(self, charger_id: str, payload: dict[str, Any]) -> None:
-        self.commit_transaction_evidence(charger_id, "StopTransaction", payload)
 
     def record_connector_status(self, charger_id: str, payload: dict[str, Any]) -> bool:
         connector_id = int(payload["connector_id"])

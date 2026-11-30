@@ -3,33 +3,26 @@ from datetime import datetime, timezone
 
 import pytest
 
-import ocpp_csms.transactions.archive as transactions_module
 from ocpp_csms.transactions.query import TransactionQuery
 from ocpp_csms.evidence.store import EventStore
 from ocpp_csms.transactions.archive import TransactionArchive
 
 
 @pytest.mark.asyncio
-async def test_archive_persists_receive_time_for_each_event(tmp_path, monkeypatch):
-    times = iter((
-        "2026-10-06T12:00:01Z",
-        "2026-10-06T12:05:01Z",
-        "2026-10-06T12:10:01Z",
-    ))
-    monkeypatch.setattr(transactions_module, "utc_now_iso", lambda: next(times))
-    archive = TransactionArchive(tmp_path)
+async def test_sqlite_persists_receive_time_for_each_event(tmp_path, monkeypatch):
+    import ocpp_csms.evidence.store as store_module
+    store = EventStore(tmp_path)
+    times = iter(("2026-10-06T12:00:01Z", "2026-10-06T12:05:01Z", "2026-10-06T12:10:01Z"))
+    monkeypatch.setattr(store_module, "utc_now_iso", lambda: next(times))
     payload = {"connector_id": 1, "id_tag": "CARD", "meter_start": 100, "timestamp": "2020-01-01T00:00:00Z"}
-    transaction_id = EventStore(tmp_path).commit_start("charger-a", payload)
-    await archive.diagnostic_start("charger-a", payload, transaction_id)
-    await archive.meter_values("charger-a", {"transaction_id": transaction_id, "connector_id": 1, "meter_value": [{"timestamp": "2020-01-01T00:05:00Z"}]})
-    await archive.stop("charger-a", {"transaction_id": transaction_id, "timestamp": "2020-01-01T00:10:00Z"})
-
-    [path] = (tmp_path / "transactions").glob("*/*.json")
-    record = json.loads(path.read_text())
+    tx = store.commit_start("charger-a", payload)
+    await TransactionArchive(tmp_path).diagnostic_start("charger-a", payload, tx)
+    store.commit_transaction_evidence("charger-a", "MeterValues", {"transaction_id": tx, "connector_id": 1, "meter_value": [{"timestamp": "2020-01-01T00:05:00Z"}]})
+    store.commit_transaction_evidence("charger-a", "StopTransaction", {"transaction_id": tx, "meter_stop": 150, "timestamp": "2020-01-01T00:10:00Z"})
+    record = TransactionQuery(tmp_path).get(tx).record
     assert record["start_received_at"] == "2026-10-06T12:00:01Z"
     assert record["meter_values_received_at"] == ["2026-10-06T12:05:01Z"]
     assert record["stop_received_at"] == "2026-10-06T12:10:01Z"
-
 
 
 def test_json_diagnostics_do_not_create_query_transactions(tmp_path):

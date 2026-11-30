@@ -16,7 +16,7 @@ This document records the behaviors that operators and agents must understand be
 - Reject downgrades before changing deployed state. Rollback of a newly introduced schema is only safe before new evidence is committed; after that, preserve the new evidence and investigate rather than blindly restoring older state.
 - Transaction IDs may restart across schema databases: reports must use schema, transaction ID, and charger identity together rather than transaction ID alone.
 - Deployment must be checked against the actual installed commit, unit and live writer, not just the latest GitHub SHA or a prepared schema directory. Re-running an unchanged commit is intended to be idempotent.
-- For a schema change, Ansible quiesces active Discover before the writer handoff. A pre-writer failure can restore the prior service and Discover when safe; once a candidate writer might have started, automatic rollback is forbidden and recovery is **forward repair**, preserving evidence.
+- For a storage-directory change, Ansible quiesces active Discover before the writer handoff; same-schema release changes do not require this additional quiescence. The two-service handoff is not atomic. A pre-writer failure can restore the prior service and Discover when safe; once a candidate writer might have started, automatic rollback is forbidden and recovery is **forward repair**, preserving evidence.
 
 ## Transaction and recovery semantics
 
@@ -67,7 +67,7 @@ the root to repair Discover; a mismatched service path must fail closed.
 
 SQLite is authoritative for transaction identities, received OCPP evidence, transaction state, and reporting queries. Start retries retain their SQLite transaction identity while each received OCPP frame remains distinct evidence. Stop and meter evidence is retained even when its transaction is unknown; a later stop does not rewrite previously exported events. JSON transaction archives are optional diagnostics, not a fallback authority for transaction queries or exports. Export consumers advance using the SQLite-backed event cursor and may replay pages safely. In `ocpp-csms/export/v1`, `after` is an exclusive event ID, `next` is the last event ID returned (or `after` for an empty page), and `more` indicates whether additional events are available. Each page includes events and their normalized meter samples, snapshots of transactions touched by those events, and status read from one SQLite snapshot. Readers should persist the cursor only after successfully processing a page; repeating a page does not change its event identities.
 
-Schema versions are independent from application releases. Startup does not silently upgrade an old database. Deployment performs explicit compatibility inspection and creates a SQLite-safe backup before a supported upgrade.
+Schema versions are independent from application releases. Startup does not silently upgrade an old database. Deployment performs explicit compatibility inspection and creates a SQLite-safe backup before a supported upgrade. Use `./deploy.sh --stage-only` to prepare and validate a candidate without activating it or publishing a provider manifest; verify the installed revision, actual writer, SQLite health and Reports read access after activation.
 
 ## Installed layout
 

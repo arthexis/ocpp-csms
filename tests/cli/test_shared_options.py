@@ -1,6 +1,6 @@
 """Shared argument builders preserve existing parser namespaces and defaults."""
 import argparse
-from ocpp_csms.cli.options import add_cp, add_connector, add_json, add_limit, add_time_bounds
+from ocpp_csms.cli.options import add_cp, add_connector, add_json, add_time_bounds
 
 
 def test_shared_selectors_and_json():
@@ -14,10 +14,7 @@ def test_shared_selectors_and_json():
 
 
 def test_shared_time_and_limit():
-    parser = argparse.ArgumentParser()
-    add_time_bounds(parser)
-    add_limit(parser, default=None)
-    args = parser.parse_args(["--since", "7d", "--until", "1d", "-n", "20"])
-    assert (args.since, args.until, args.limit) == ("7d", "1d", 20)
-
-
+    from ocpp_csms.cli import build_parser
+    parser, _ = build_parser()
+    args = parser.parse_args(["events", "--since", "7d", "--until", "1d", "-n", "20"])
+    assert (args.since, args.until, args.limit) == ("7d", "1d", "20")
