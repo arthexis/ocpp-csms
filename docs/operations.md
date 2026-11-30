@@ -1,34 +1,3 @@
-## Configure nominal charger power (metadata only)
-
-Use `rating` to configure nominal power without changing the charger's
-OCPP settings, current limit or Smart Charging profiles. This metadata is
-separate from live `Power.Active.Import` samples and does not alter charging.
-
-```sh
-# With one known charger, omit --cp. Omitted --connector sets a charger-wide default.
-ocpp-csms rating set --power-kw 50
-# Explicit per-outlet rating:
-ocpp-csms rating set --cp CP001 --connector 1 --power-kw 22
-# Apply explicitly to every *currently observed* physical outlet:
-ocpp-csms rating set --cp CP001 --connector all --power-kw 22
-ocpp-csms rating show --cp CP001 --json
-ocpp-csms rating list
-ocpp-csms rating clear --cp CP001 --connector 1
-```
-
-Connector 0 is the station-wide aggregate, **not** a separate physical outlet.
-A charger-wide default is shared capacity, not an independently summable
-per-connector capability. A connector override takes precedence over the
-default; clearing it restores the inherited default. If more than one charger
-is known, `--cp` is required. `--connector all` requires observed physical
-outlets (IDs greater than zero); it cannot guess unreported connectors.
-
-Values persist under the CSMS data directory in `charger-ratings.json` and
-appear as additive `rated_power_w` / `rating_scope` status-export metadata,
-including same-cursor exports with no new transactions. Reports can display
-them as `nominal` if measured power is unavailable or stale. No CSMS database
-schema migration, restart, or OCPP control message is required.
-
 # Operations
 
 Operational procedures for the installed OCPP 1.6J CSMS. **Inspect actual CLI help and the installed service before acting**: examples may lag the current executable. A command acknowledgement does not prove a charger physically complied.
@@ -37,13 +6,13 @@ Operational procedures for the installed OCPP 1.6J CSMS. **Inspect actual CLI he
 
 1. Identify the host and installed application revision, then inspect `systemctl status ocpp-csms` and `journalctl -u ocpp-csms`.
 2. Run `ocpp-csms status`, followed by `ocpp-csms inspect --cp ID --offline` for a non-interrogating investigation.
-3. Review `ocpp-csms events --cp ID --since 1d` (or `events ID --since 1d`, as supported by the installed CLI) and relevant `txn` evidence. A time filter must not silently truncate the evidence under the current command contract.
+3. Review `ocpp-csms events --cp ID --since 1d` and relevant `txn` evidence. A time filter must not silently truncate the evidence under the current command contract.
 4. Distinguish persisted observations from inferred charger state. Confirm physical outcomes separately before declaring repairs successful.
 5. Before any reset, authorization change, firmware update, or data operation: establish impact, ensure a recovery path, and preserve evidence. Never reset a production data directory merely to clear an alert.
 
 ## Installation, exposure, and enrollment
 
-## Installation and public WSS exposure
+### Installation and public WSS exposure
 
 Run `./deploy.sh` as a non-root operator. It invokes
 `ansible/playbooks/install.yml` on cloud and satellite hosts. CSMS always
@@ -51,7 +20,7 @@ listens on `0.0.0.0:9000`. Discover is installed whenever `eth0` exists,
 even without a connected charger. Discover redirects supported plaintext
 traffic; it does not terminate TLS.
 
-Diagnostics are now a **default CSMS capability**. An ordinary
+Diagnostics are a **default CSMS capability**. An ordinary
 `./deploy.sh` provisions the private Unix-socket receiver and secure
 archive directory on every host. On field nodes with one verified connected
 charger on eth0, the same install also configures a private HTTPS ingress
@@ -457,6 +426,37 @@ The built-in `max-power` template is an Absolute `ChargePointMaxProfile` anchore
 
 Smart Charging is intentionally stateless on the CSMS side. The charger owns installed profiles and effective schedules; upper layers own site/business policy.
 
+## Configure nominal charger power (metadata only)
+
+Use `rating` to configure nominal power without changing the charger's
+OCPP settings, current limit or Smart Charging profiles. This metadata is
+separate from live `Power.Active.Import` samples and does not alter charging.
+
+```sh
+# With one known charger, omit --cp. Omitted --connector sets a charger-wide default.
+ocpp-csms rating set --power-kw 50
+# Explicit per-outlet rating:
+ocpp-csms rating set --cp CP001 --connector 1 --power-kw 22
+# Apply explicitly to every *currently observed* physical outlet:
+ocpp-csms rating set --cp CP001 --connector all --power-kw 22
+ocpp-csms rating show --cp CP001 --json
+ocpp-csms rating list
+ocpp-csms rating clear --cp CP001 --connector 1
+```
+
+Connector 0 is the station-wide aggregate, **not** a separate physical outlet.
+A charger-wide default is shared capacity, not an independently summable
+per-connector capability. A connector override takes precedence over the
+default; clearing it restores the inherited default. If more than one charger
+is known, `--cp` is required. `--connector all` requires observed physical
+outlets (IDs greater than zero); it cannot guess unreported connectors.
+
+Values persist under the CSMS data directory in `charger-ratings.json` and
+appear as additive `rated_power_w` / `rating_scope` status-export metadata,
+including same-cursor exports with no new transactions. Reports can display
+them as `nominal` if measured power is unavailable or stale. No CSMS database
+schema migration, restart, or OCPP control message is required.
+
 ## RFID authorization
 
 RFID authorization is optional and file-backed. With no
@@ -610,10 +610,8 @@ discarding Discover's existing persistent adaptation or firewall state.
 An enabled or active `ocpp-discover.service` is **not** proof of correct
 field connectivity. Compare the installed revision and both effective
 service configurations with actual runtime health before claiming a deployed
-fix. The earlier gway-004 parent-directory mismatch in
-[issue #355](https://github.com/arthexis/ocpp-csms/issues/355) is historical
-field evidence; the merged source changes alone do not establish that a
-particular node has been upgraded.
+fix. A merged source change alone does not establish that a particular node has
+been upgraded. The storage validation runs on startup, not continuously.
 
 ### First discovery
 
@@ -651,11 +649,12 @@ bounded exponential backoff (maximum 60 seconds per delay).
 
 Known benchmark and documentation-only destination ranges are blocked from
 field persistence as defense in depth. **This does not by itself isolate a
-synthetic replay or prove physical origin.** Realistic simulator runs require
-a separate disposable network namespace, CSMS database and temporary firewall
-state; cloud hermetic tests must not touch live accounting or production rules.
+synthetic replay or prove physical origin.** Use a disposable CSMS database and isolated network/firewall fixtures for
+synthetic runs. An explicitly authorized trusted canary may run bounded local
+integration tests without production data or shared network mutation; the
+optional namespace sandbox has its own stricter isolation requirements.
 The physical EV Ready connection, forwarding and reboot recovery remain
-unverified in issue #355.
+unverified on the actual EV Ready installation.
 
 After a provisional redirect, Discover must observe the matching plaintext
 WebSocket upgrade and charger path identity, correlate its source TCP peer
@@ -664,7 +663,7 @@ linked to that session after the pre-redirect watermark. A charger identity
 or SYN alone cannot prove the observed connection. Missing/legacy session
 links, reused peer tuples, timeouts and mismatches are not accepted as
 session proof. The temporary redirect is removed on unsuccessful proof;
-see [Provisional WebSocket session evidence](#provisional-websocket-session-evidence-pr-328)
+see [Provisional WebSocket session evidence](#provisional-websocket-session-evidence)
 for the limits of this correlation.
 
 The earlier provisional redirect for a host-local TCP/8888 endpoint is disabled by default because unrelated local probes can select it. An operator who has isolated that network and confirmed the endpoint can explicitly set `OCPP_DISCOVER_ALLOW_LOCAL_8888=1` in the Discover service environment. This does not enable local port 80, SSH or TLS interception. Existing proven persistent adaptations remain governed by their own validation and recovery flow.
@@ -867,7 +866,7 @@ ocpp-csms firmware check --cp CP001 --offline --json
 
 ### Firmware retrieval timing
 
-Firmware updates require `--confirm` and exactly one explicit timing option:
+Firmware updates require `--confirm` and a charger-reachable firmware URL:
 
 ```bash
 ocpp-csms firmware update --cp CP001 --location https://example.org/fw.bin --confirm
@@ -885,20 +884,21 @@ It does not delete SQLite databases, transaction archives, Basic authentication
 credentials, or TLS certificate archives. No deployment profile is recorded
 or cleared. Back up durable data before uninstalling.
 
-### Gway-001 deployment and validation
+### Canary deployment and validation
 
-Gway-001 is **not** a GitHub Actions self-hosted runner for this repository.
-Hosted CI validates Python and Ansible changes without touching field equipment.
-To request deployment of `main` to Gway-001, manually run the
-[Deploy CSMS to Gway-001](https://github.com/arthexis/ocpp-csms/actions/workflows/deploy-gway-001.yml)
-workflow. It dispatches the checked-out commit SHA to `arthexis/gway-remote`
-via `ocpp-csms-deploy`; follow the remote system's outcome rather than
-assuming the request proves successful installation.
+Hosted CI validates Python and Ansible changes without touching field
+equipment. GWay-001 is the designated trusted canary. Use the authorized
+remote execution route to run the canonical installer from the exact
+reviewed commit, not an arbitrary newer main revision. Stage with
+`./deploy.sh --stage-only --no-private-diag-probe`, verify the candidate
+and the active charge state, then activate through the approved installer
+when safe. The no-probe flag avoids live private diagnostics configuration
+requests during a release-only rollout. Verify active revision, CSMS
+listener, database integrity, Discover where applicable, and Reports
+read access. A dispatch or staging result is not activation evidence.
 
-Field simulator and external IP/DNS WSS acceptance tests are separate,
-operator-authorized tasks for the local agent (see #204). They must not run
-on ordinary PR CI or update production CSMS inadvertently.
-
+Field simulator and external WSS acceptance are separate operator-authorized
+tests; do not run them against production data or chargers as part of PR CI.
 
 ### Resetting a dedicated test delegate before Vendor commissioning
 
@@ -914,14 +914,27 @@ sudo systemctl start ocpp-csms
 ocpp-csms status
 ```
 
-For a *single* charge point, use `ocpp-csms data reset --cp NAME --dry-run` to review
-the operation, then `ocpp-csms data reset --cp NAME` to remove its
-SQLite records and matching JSON archives while preserving other charge points.
-Both modes back up the original dataset and require the CSMS to be stopped.
-The charge-point identity is matched exactly, and ambiguous archives abort the
-operation rather than risking an unrelated deletion.
+For a single disconnected test charge point, keep CSMS running and use the
+active service's control socket:
 
-An explicit `--dry-run` is non-mutating. The `--all` operation moves
+```bash
+ocpp-csms data reset --cp NAME --dry-run
+ocpp-csms data reset --cp NAME
+```
+
+The first command displays the intended scope only; it does not prove that
+the subsequent reset is safe. The live request requires a local root or service-owner
+identity, refuses connected chargers and open transactions,
+and gates new connections for that identity during reset. It archives
+evidence first, rejects ambiguous cross-charger ownership, removes dependent
+session links before parent rows, and preserves other chargers, source
+identity and transaction allocator. SQLite failures roll back the deletion
+and return a structured error. Inspect the outcome before retrying; do not
+remove the socket or bypass the server on a failed request.
+
+Full-directory reset and archive undo are offline operations; stop the CSMS
+and confirm the storage belongs exclusively to the test environment.
+A dry-run never creates a reset archive or modifies evidence. The `--all` operation moves
 the data directory into its sibling `ocpp-csms-data-test-backups/` folder and
 initializes fresh SQLite/transaction storage. It rejects active services,
 recorded active charges, or inconsistent persistence state. **It does not**
@@ -974,10 +987,9 @@ This private-only mode accepts exactly one detected charger neighbor on
 eth0, then queries the connected charge point via GetConfiguration(sDomain).
 It selects that charger-reachable address only if it is a private IPv4
 address on a field-facing eth0/wlan0 interface (never wlan1 or VPN);
-otherwise it fails closed. This
-matters on appliances with overlapping charger Wi-Fi and Ethernet subnets:
-gway-002 uses 10.42.0.1 even though eth0 is 192.168.129.10, while
-gway-005 uses 192.168.129.10. No charger network parameters are changed.
+otherwise it fails closed. This matters on appliances with overlapping charger
+Wi-Fi and Ethernet subnets: the correct bind address is selected from
+observed evidence, not a hardcoded address. No charger network parameters are changed.
 Only the charger's IP can upload. Offline or ambiguous discovery also fails
 without reconfiguring nginx. It reuses the previously managed port even
 when changing the bound IP (provided it is free there), or selects the first
@@ -996,7 +1008,7 @@ bearer URL paths are logged by nginx. Uploaded archives are untrusted data.
 
 Certificate trust matters: initial private provisioning creates a local,
 self-signed IP-SAN certificate. The charger's TLS client may reject it. In
-field tests on gway-005 it did reject the certificate; successful HTTP
+field validation, chargers may reject this certificate; successful HTTP
 uploads are not proof that HTTPS uploads will succeed. Before claiming
 end-to-end HTTPS acceptance, establish a certificate trusted by the charger
 and verify an actual GetDiagnostics upload plus a received local file.
@@ -1125,7 +1137,7 @@ revoke them explicitly. The published set is a snapshot at grant time: repeat
 `serve` to include newly arrived files (the password will rotate).
 
 
-### Provisional WebSocket session evidence (PR #328)
+### Provisional WebSocket session evidence
 
 CSMS records a random per-WebSocket `session_id` and the observed remote
 TCP IP/port in `discovery_sessions`. Each inbound OCPP event, including

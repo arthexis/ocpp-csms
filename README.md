@@ -25,17 +25,20 @@ Installation uses `ansible/playbooks/install.yml`; Discover is installed when `e
 
 ```sh
 ocpp-csms status
-ocpp-csms inspect --all
+ocpp-csms inspect --all --offline
 ocpp-csms events --since 1h
 ocpp-csms --help
 ```
 
-Use `ocpp-csms COMMAND --help` for the current command-specific syntax. Investigate a particular charger with `inspect --cp ID` and review transaction evidence before intervening. For field response procedures see [operations](docs/operations.md#evidence-first-incident-workflow).
+Use `ocpp-csms COMMAND --help` for the current command-specific syntax. Investigate a particular charger with `inspect --cp ID --offline` and review transaction evidence before intervening. For field response procedures see [operations](docs/operations.md#evidence-first-incident-workflow).
 
 ## Documentation
 
 - [Operations](docs/operations.md): installation, TLS and authentication, CLI operations, RFID, Discover, maintenance, incident response and safe data reset.
 - [Architecture](docs/architecture.md): persisted evidence, transaction semantics, schema lifecycle and deployment invariants.
+- [Export cursor contract](docs/export-cursor-contract.md): read-only integration and historical SoC metadata.
+- [MCP provider](docs/mcp-provider.md): provider capabilities and authorization boundaries.
+- [Deployment validation](docs/deployment-validation-contract.md): verification and recovery invariants.
 - [Development](docs/development.md): source layout, local tests, CI, and documentation verification.
 
 The running service and source code are authoritative for exact flags and runtime behavior; these documents provide context and recovery knowledge. Never substitute a historical CLI example for `--help` on the deployed version.

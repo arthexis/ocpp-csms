@@ -42,8 +42,15 @@ deploy.sh              canonical deployment wrapper
 
 See [README](../README.md) for entry points and the files in `docs/` for operational contracts.
 
+## Compatibility and maintainability
 
+Preserve installed CLI grammar, exit status and machine-readable contracts, not just ordinary Python import sites. Reports invokes the active CSMS interpreter to import `ocpp_csms.cli.cli_data_dir`, `ocpp_csms.export_contract.export_contract` and `ocpp_csms.transaction_soc.transaction_soc`; its bounded WAL readers and source-activation checks depend on read-only SQLite v8, source identity and cursor semantics. GWay consumes `ocpp-csms status --json` and older CLI forms. Simulator's offline evidence readers are not recovery authorities.
 
+Keep import facades (`cli.parser`, `contracts`, `control`), object identity and supported patch seams, including `control.os`. Preserve historical SQL symbols used by tests unless external usage and schema equivalence are established; the current schema must not retain inferred transaction recovery tables. JSON archive adapters are diagnostic or reset/backup support, not a second allocator. Do not remove a compatibility method simply because its current callers are tests.
+
+Before deleting private code, inspect static references, dynamic imports, subprocess snippets, console scripts, Ansible, tests and downstream repositories. Unknown external use is not negative proof. For test relocation preserve collected test IDs (apart from explicit path moves), assertions, fixture scopes, parametrization and pass/skip totals. Keep schema, export, TLS/auth, transaction identity, orphan/late evidence, Discover authorization and rollback regression coverage. Read-only reconciliation is distinct from retired inferred transaction recovery.
+
+Use disposable databases and isolated network fixtures; never run tests against field storage or a live charger. CI systemd/Ansible tests exercise the actual roles on a disposable runner with a dummy interface; passing them is not physical charger acceptance.
 
 ## Validation for documentation changes
 
