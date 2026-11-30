@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 import json
 import os
 import shutil
+import socket
+import stat
 import sqlite3
 from contextlib import closing
 import uuid
@@ -33,6 +35,64 @@ def add_data_command(subcommands: argparse._SubParsersAction) -> argparse.Argume
 
 
 
+def _delete_cp_rows(db: sqlite3.Connection, cp: str) -> None:
+    """Delete only selected charger rows, inside the caller's transaction."""
+    # Discovery tables are initialized by EventStore, not the schema migration.
+    tables = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND "
+        "name IN ('discovery_sessions', 'discovery_event_sessions')"
+    )}
+    if tables:
+        if tables != {"discovery_sessions", "discovery_event_sessions"}:
+            raise ValueError("incomplete discovery evidence; reset refused")
+        # session_id has no database FK. Refuse ambiguous ownership rather
+        # than deleting evidence linked to a different charger.
+        if db.execute("""
+            SELECT 1 FROM discovery_event_sessions AS l
+            JOIN events AS e ON e.id=l.event_id
+            LEFT JOIN discovery_sessions AS s ON s.session_id=l.session_id
+            WHERE (e.charger_id=? AND (s.session_id IS NULL OR s.charger_id<>?))
+               OR (s.charger_id=? AND e.charger_id<>?)
+            LIMIT 1
+        """, (cp, cp, cp, cp)).fetchone():
+            raise ValueError("ambiguous discovery session ownership; reset refused")
+        db.execute("DELETE FROM discovery_event_sessions WHERE event_id IN "
+                   "(SELECT id FROM events WHERE charger_id=?)", (cp,))
+        db.execute("DELETE FROM discovery_sessions WHERE charger_id=?", (cp,))
+    # Preserve allocator and source identity; use a subquery rather than an
+    # unbounded list of bind parameters for transaction children.
+    db.execute("DELETE FROM start_identities WHERE transaction_id IN "
+               "(SELECT transaction_id FROM transactions WHERE charger_id=?)", (cp,))
+    db.execute("DELETE FROM rfid_list_entries WHERE list_id IN "
+               "(SELECT id FROM rfid_lists WHERE charger_id=?)", (cp,))
+    for table in ("events", "runtime_events", "connector_status",
+                  "rfid_lists", "transactions"):
+        db.execute(f"DELETE FROM {table} WHERE charger_id=?", (cp,))
+    if db.execute("PRAGMA foreign_key_check").fetchone():
+        raise ValueError("foreign key violation: reset refused")
+
+
+def _stale_control_socket(root: Path) -> bool:
+    """Allow an offline copy to omit only a proven stale root control socket."""
+    from ocpp_csms.control.transport import CONTROL_SOCKET_FILENAME
+    path = root / CONTROL_SOCKET_FILENAME
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISSOCK(mode):
+        raise ValueError("unexpected control socket file type; reset refused")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(0.5)
+        try:
+            probe.connect(str(path))
+        except ConnectionRefusedError:
+            return True
+        except OSError as exc:
+            raise ValueError("control socket state unverified; reset refused") from exc
+    raise ValueError("control socket is listening; reset refused")
+
+
 def _remove_cp_from_copy(root: Path, cp: str) -> None:
     """Change only staged evidence, preserving transaction IDs of other chargers."""
     from ocpp_csms.schema import inspect_schema, require_supported_schema
@@ -56,21 +116,7 @@ def _remove_cp_from_copy(root: Path, cp: str) -> None:
 
     with closing(sqlite3.connect(schema.path)) as db, db:
         db.execute("PRAGMA foreign_keys=ON")
-        ids = [row[0] for row in db.execute(
-            "SELECT transaction_id FROM transactions WHERE charger_id=?", (cp,)
-        )]
-        # Clear references by transaction identity; do not reuse IDs.
-        if ids:
-            placeholders = ",".join("?" for _ in ids)
-            db.execute(f"DELETE FROM start_identities WHERE transaction_id IN ({placeholders})", ids)
-        db.execute("DELETE FROM rfid_list_entries WHERE list_id IN "
-                   "(SELECT id FROM rfid_lists WHERE charger_id=?)", (cp,))
-        for table in ("events", "runtime_events", "connector_status",
-                      "rfid_lists", "transactions"):
-            db.execute(f"DELETE FROM {table} WHERE charger_id=?", (cp,))
-        remaining = db.execute("PRAGMA foreign_key_check").fetchall()
-        if remaining:
-            raise ValueError("remaining database references: reset refused")
+        _delete_cp_rows(db, cp)
     # Keep unrelated data and stable source identity intact.
 
 def reset_live_cp(data_dir: str | Path, cp: str) -> dict:
@@ -118,18 +164,7 @@ def reset_live_cp(data_dir: str | Path, cp: str) -> dict:
             if db.execute("SELECT 1 FROM transactions WHERE charger_id=? "
                           "AND state NOT IN ('stopped', 'complete', 'completed') LIMIT 1", (cp,)).fetchone():
                 raise ValueError("charge point has an open transaction; reset refused")
-            ids = [row[0] for row in db.execute(
-                "SELECT transaction_id FROM transactions WHERE charger_id=?", (cp,))]
-            if ids:
-                marks = ",".join("?" for _ in ids)
-
-                db.execute(f"DELETE FROM start_identities WHERE transaction_id IN ({marks})", ids)
-            db.execute("DELETE FROM rfid_list_entries WHERE list_id IN "
-                       "(SELECT id FROM rfid_lists WHERE charger_id=?)", (cp,))
-            for table in ("events", "runtime_events", "connector_status", "rfid_lists", "transactions"):
-                db.execute(f"DELETE FROM {table} WHERE charger_id=?", (cp,))
-            if db.execute("PRAGMA foreign_key_check").fetchone():
-                raise ValueError("foreign key violation: reset refused")
+            _delete_cp_rows(db, cp)
             db.commit()
         except Exception:
             db.rollback()
@@ -173,6 +208,7 @@ def reset_test_data(data_dir: str | Path, *, all_data: bool = False, cp: str | N
     backup_root = root.parent / (root.name + "-test-backups")
     if backup_root.is_symlink():
         raise ValueError("refusing symlinked backup directory")
+    stale_socket = _stale_control_socket(root)
     if dry_run:
         return {"decision": "dry-run", "scope": "all" if all_data else "cp",
                 "cp": cp, "data_dir": str(root), "backup_parent": str(backup_root),
@@ -196,12 +232,18 @@ def reset_test_data(data_dir: str | Path, *, all_data: bool = False, cp: str | N
             info = inspect_schema(root)
             require_supported_schema(info)
             db_name = info.path.name
+            from ocpp_csms.control.transport import CONTROL_SOCKET_FILENAME
+            # Never copy a Unix socket into staged evidence. The original
+            # remains in the archived directory; no live socket is unlinked.
+            ignored = {db_name, db_name + "-wal", db_name + "-shm"}
+            if stale_socket and _stale_control_socket(root):
+                ignored.add(CONTROL_SOCKET_FILENAME)
             shutil.copytree(
                 root, staging,
                 ignore=lambda directory, names: [
                     name for name in names
                     if Path(directory) == root and name in
-                    (db_name, db_name + "-wal", db_name + "-shm")
+                    ignored
                 ],
             )
             with closing(sqlite3.connect(f"file:{info.path}?mode=ro", uri=True)) as source:
