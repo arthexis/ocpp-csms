@@ -19,7 +19,7 @@ ocpp-csms status
 ocpp-csms --help
 ```
 
-Installation uses `ansible/playbooks/install.yml`; Discover is installed when `eth0` exists, but requires the **active schema-selected CSMS data directory** and read-only startup validation against the running CSMS writer. An installed or active Discover service does not imply routed HTTP is enabled, that an endpoint adaptation was proven, or that a physical charger is healthy. See [Discover operations](docs/operations.md#ocpp-discover). Public WSS exposure is **a separate authenticated deployment step**. See [operations](docs/operations.md#installation-exposure-and-enrollment) before exposing a port or enrolling a production charger.
+Installation uses `ansible/playbooks/install.yml`; Discover is installed when `eth0` exists, but requires the **active schema-selected CSMS data directory** and read-only startup validation against the running CSMS writer. An installed or active Discover service does not imply routed HTTP is enabled, that an endpoint adaptation was proven, or that a physical charger is healthy. See [Discover operations](docs/discover.md). Public WSS exposure is **a separate authenticated deployment step**. See [operations](docs/installation.md) before exposing a port or enrolling a production charger.
 
 ## First diagnostics
 
@@ -34,7 +34,7 @@ Use `ocpp-csms COMMAND --help` for the current command-specific syntax. Investig
 
 ## Documentation
 
-- [Operations](docs/operations.md): installation, TLS and authentication, CLI operations, RFID, Discover, maintenance, incident response and safe data reset.
+- [Operator handbook](docs/operations.md): start here for quick checks and task-oriented procedures.
 - [Architecture](docs/architecture.md): persisted evidence, transaction semantics, schema lifecycle and deployment invariants.
 - [Export cursor contract](docs/export-cursor-contract.md): read-only integration and historical SoC metadata.
 - [MCP provider](docs/mcp-provider.md): provider capabilities and authorization boundaries.

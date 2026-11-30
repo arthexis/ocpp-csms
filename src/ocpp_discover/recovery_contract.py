@@ -1,10 +1,10 @@
-"""Pure B2-C recovery assessment; no host reads, writes or execution.
+"""Pure advisory recovery assessment; no host reads, writes or execution.
 
 Artifact ownership must be independently established by a future trusted
 observer. A matching name, file or SHA-256 digest is not ownership proof.
 The digest correlates a canonical *semantic redirect scope*, never raw bytes
 of dissimilar nftables, fragment and JSON receipt representations. Canonical
-scope v1 is specified in docs/discover-recovery-b2c.md; no adapter exists here.
+scope v1 is specified in docs/discover-maintainer.md; no adapter exists here.
 """
 from dataclasses import dataclass
 from enum import Enum

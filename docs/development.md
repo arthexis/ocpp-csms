@@ -58,3 +58,7 @@ Use disposable databases and isolated network fixtures; never run tests against 
 - Check paths, systemd names, and schema constants against the source and deployment playbooks.
 - Render Markdown to catch escaped fences and broken links.
 - Keep environment-specific credentials, hostnames, and private operational details out of the repo.
+
+See [Discover maintainer and laboratory reference](discover-maintainer.md) for
+optional synthetic tests and advisory contracts. Those procedures are not
+field recovery instructions.
