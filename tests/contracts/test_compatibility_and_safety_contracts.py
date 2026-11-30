@@ -1,4 +1,4 @@
-"""Stage 1A negative contracts: characterize legacy seams without modifying production.
+"""Compatibility and safety contracts for the installed interfaces.
 
 All filesystem writes are confined to pytest tmp_path. No services, sockets,
 installed state, field nodes, release scripts or network calls are exercised.

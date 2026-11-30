@@ -2,10 +2,11 @@
 import ast
 import re
 from pathlib import Path
+from tests.support import REPO_ROOT
 import pytest
 
 def _active_schema_pattern():
-    tasks = Path(__file__).resolve().parents[1] / "ansible/roles/ocpp_csms/tasks/main.yml"
+    tasks = REPO_ROOT / "ansible/roles/ocpp_csms/tasks/main.yml"
     line = next(line.strip() for line in tasks.read_text().splitlines() if "versions = re.findall(" in line)
     expression = ast.parse(line).body[0].value
     assert isinstance(expression, ast.Call)

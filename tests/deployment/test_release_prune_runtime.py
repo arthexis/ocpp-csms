@@ -1,11 +1,12 @@
 """Focused runtime-reference protection in the owner prune inventory."""
 import importlib.util
 from pathlib import Path
+from tests.support import REPO_ROOT
 import tempfile
 import unittest
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/release_prune.py"
+SCRIPT = REPO_ROOT / "scripts/release_prune.py"
 spec = importlib.util.spec_from_file_location("release_prune_runtime_tested", SCRIPT)
 prune = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prune)

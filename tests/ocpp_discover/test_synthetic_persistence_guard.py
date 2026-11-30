@@ -1,4 +1,4 @@
-"""Fail-closed synthetic destination guard for #355.
+"""Fail-closed synthetic destination guard.
 
 These tests do not create network namespaces or touch SQLite, nftables or nodes.
 An actual replay still requires separate disposable namespace/CSMS validation.

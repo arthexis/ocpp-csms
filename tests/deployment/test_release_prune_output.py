@@ -4,10 +4,11 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+from tests.support import REPO_ROOT
 import unittest
 from unittest.mock import patch
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_prune.py"
+SCRIPT = REPO_ROOT / "scripts" / "release_prune.py"
 spec = importlib.util.spec_from_file_location("release_prune_output", SCRIPT)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)

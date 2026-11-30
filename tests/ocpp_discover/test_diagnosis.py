@@ -4,19 +4,11 @@ import pytest
 
 from ocpp_discover import diagnosis, persistence
 from ocpp_discover.routed_http_policy import RoutedHttpPolicy
-from ocpp_discover.redirect import RedirectReceipt, WebSocketRequest
+from tests.ocpp_discover.helpers import make_receipt
+from functools import partial
 
 
-def receipt(*, port=8080, path="/ocpp/CP7"):
-    return RedirectReceipt(
-        interface="enp7s0",
-        listen_port=9100,
-        source_ip="172.16.5.40",
-        destination_ips=["172.16.5.1"],
-        requests=[WebSocketRequest("172.16.5.1", f"172.16.5.1:{port}", path)],
-        captured_at="test",
-        destination_port=port,
-    )
+receipt = partial(make_receipt, interface="enp7s0", captured_at="test")
 
 
 class FakeProcess:

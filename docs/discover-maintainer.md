@@ -38,7 +38,7 @@ ambiguous. A scoped `nft` table is validated, installed, inspected, then
 deleted **inside the new network namespace only**, including cleanup after
 inspection errors or a partially failed nft apply. It never calls field promotion or persistence writers.
 
-The CI tests in `test_lab_sandbox_355.py` do **not** create namespaces or
+The CI tests in `test_isolated_lab_sandbox.py` do **not** create namespaces or
 execute nftables. They monkeypatch nft and the sandbox guard and test the
 command restrictions, malicious/invalid namespace claims, disposable SQLite
 proof and firewall cleanup. A green CI is not proof that a real kernel can

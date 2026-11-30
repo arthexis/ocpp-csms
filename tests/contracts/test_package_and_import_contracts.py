@@ -1,4 +1,4 @@
-"""Offline characterization of import boundaries before internal package moves.
+"""Offline packaging, entry point and stable import contracts.
 
 No live connections, services, deployment or production database are accessed.
 """
@@ -9,6 +9,7 @@ from importlib import metadata
 import json
 import os
 from pathlib import Path
+from tests.support import REPO_ROOT
 import subprocess
 import sys
 import zipfile
@@ -124,7 +125,7 @@ def test_offline_wheel_contains_both_console_scripts(tmp_path):
         importlib.import_module("setuptools.build_meta")
     except ImportError:
         pytest.skip("offline wheel build requires setuptools in test interpreter")
-    root = Path(__file__).resolve().parents[1]
+    root = REPO_ROOT
     result = subprocess.run(
         [sys.executable, "-m", "pip", "wheel", "--no-index", "--no-deps",
          "--no-build-isolation", "--wheel-dir", str(tmp_path), str(root)],

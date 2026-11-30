@@ -4,8 +4,9 @@ End-to-end installation fixtures are added to the existing Ansible integration
 runner; these structural invariants catch unsafe refactors earlier.
 """
 from pathlib import Path
+from tests.support import REPO_ROOT
 
-ROLE = Path(__file__).resolve().parents[1] / "ansible/roles/ocpp_csms"
+ROLE = REPO_ROOT / "ansible/roles/ocpp_csms"
 
 
 def test_dependency_environment_is_scoped_to_immutable_release():

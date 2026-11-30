@@ -15,7 +15,7 @@ python -m pip install -e ".[dev]"
 The main test boundaries are:
 
 ```bash
-python -m pytest tests/ansible
+python -m pytest --collect-only -q tests
 python -m pytest tests --ignore=tests/ocpp_discover --ignore=tests/ansible
 python -m pytest tests/ocpp_discover
 ```
@@ -28,6 +28,29 @@ Debian 13 / Python 3.13 / ARM64   compatibility target
 ```
 
 Tests cover current behavior, request validation, safety constraints, and machine-readable output contracts.
+
+## Test organization
+
+Select tests by behavior rather than the issue or implementation stage that
+introduced them. The root `tests/conftest.py` supplies shared fixtures;
+CLI, control and Discover retain their own scoped fixtures. Use
+`tests/ocpp_discover/helpers.py` for independent synthetic redirect receipts
+and `tests/support.py` for repository paths.
+
+| Suite | Responsibility |
+| --- | --- |
+| `tests/cli`, `tests/control`, `tests/rfid` | Public commands and authorization |
+| `tests/server`, `tests/session`, `tests/ocpp_csms` | Protocol, sessions and TLS |
+| `tests/evidence`, `tests/storage`, `tests/transactions` | SQLite authority and lifecycle |
+| `tests/status`, `tests/energy`, `tests/export`, `tests/reports` | Read models and integration contracts |
+| `tests/mcp`, `tests/contracts` | Provider, packaging and compatibility |
+| `tests/ocpp_discover` | Isolated network adaptation |
+| `tests/deployment` | Installer, release and cross-service contracts |
+
+Run Python tests against disposable paths only. The deployment shell scripts
+in `tests/deployment` require the disposable CI runner; do not run those
+scripts on an installed field appliance. Protected CI retains separate
+CSMS and Discover suites and the installer/systemd integration gates.
 
 ## Source layout
 

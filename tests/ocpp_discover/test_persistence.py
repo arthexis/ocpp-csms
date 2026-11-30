@@ -3,19 +3,10 @@ from pathlib import Path
 import pytest
 
 from ocpp_discover import persistence
-from ocpp_discover.redirect import RedirectReceipt, WebSocketRequest
+from tests.ocpp_discover.helpers import make_receipt
 
 
-def receipt():
-    return RedirectReceipt(
-        interface="enp2s0",
-        listen_port=9100,
-        source_ip="172.16.5.40",
-        destination_ips=["172.16.5.1"],
-        requests=[WebSocketRequest("172.16.5.1", "172.16.5.1:8080", "/ocpp/CP7")],
-        captured_at="2026-10-05T00:00:00+00:00",
-        destination_port=8080,
-    )
+receipt = make_receipt
 
 
 def test_persist_ruleset_writes_exact_narrow_redirect(tmp_path, monkeypatch):

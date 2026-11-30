@@ -1,7 +1,8 @@
 """Hermetic regression for the measured CSMS charger interruption window."""
 from pathlib import Path
+from tests.support import REPO_ROOT
 
-CUTOVER = Path(__file__).resolve().parents[1] / "ansible/roles/ocpp_csms/tasks/cutover.yml"
+CUTOVER = REPO_ROOT / "ansible/roles/ocpp_csms/tasks/cutover.yml"
 
 
 def test_charger_interruption_timer_starts_after_discover_quiescence():

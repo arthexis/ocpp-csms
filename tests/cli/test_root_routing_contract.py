@@ -1,4 +1,4 @@
-"""Hermetic Stage 3 CLI routing contracts; no sockets, services or database writes."""
+"""Hermetic CLI routing contracts; no sockets, services or database writes."""
 from __future__ import annotations
 
 import sys

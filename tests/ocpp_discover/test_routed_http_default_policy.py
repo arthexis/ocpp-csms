@@ -1,4 +1,4 @@
-"""Issue #355: default-on and bounded first-contact retries without host I/O."""
+"""Default routed HTTP policy and bounded first-contact retries without host I/O."""
 from types import SimpleNamespace
 
 import pytest

@@ -5,10 +5,11 @@ import runpy
 import sys
 import time
 from pathlib import Path
+from tests.support import REPO_ROOT
 from types import ModuleType, SimpleNamespace
 
 CALLBACK = (
-    Path(__file__).resolve().parents[1]
+    REPO_ROOT
     / "ansible/callback_plugins/task_timing.py"
 )
 

@@ -1,7 +1,8 @@
 """Guard package preflight ordering, retry policy, and cutover boundaries."""
 from pathlib import Path
+from tests.support import REPO_ROOT
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 
 
 def test_appliance_apt_preflight_precedes_csms_cutover():

@@ -1,4 +1,4 @@
-"""Hermetic #355 sandbox tests. Never execute nft/bwrap or alter host networking."""
+"""Hermetic isolated sandbox tests. Never execute nft/bwrap or alter host networking."""
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace

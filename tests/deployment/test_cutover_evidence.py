@@ -1,4 +1,4 @@
-"""B2: rollback eligibility requires a stopped candidate and proven absence of OCPP evidence."""
+"""Rollback eligibility requires a stopped candidate and proven absence of OCPP evidence."""
 import json
 import sqlite3
 

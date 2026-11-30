@@ -2,11 +2,12 @@
 import fcntl
 import os
 from pathlib import Path
+from tests.support import REPO_ROOT
 import subprocess
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 OWNER = "ocpp-csms" if "csms" in str(ROOT) else "ocpp-reports"
 
 

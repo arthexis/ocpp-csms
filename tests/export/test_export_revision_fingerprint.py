@@ -2,10 +2,11 @@
 import hashlib
 import json
 from pathlib import Path
+from tests.support import REPO_ROOT
 
 
 def test_export_fingerprint_is_derived_from_snapshot():
-    source = (Path(__file__).resolve().parents[1] / "src/ocpp_csms/export_contract.py").read_text()
+    source = (REPO_ROOT / "src/ocpp_csms/export_contract.py").read_text()
     assert 'snapshot["revision_fingerprint"] = hashlib.sha256' in source
     assert 'sort_keys=True' in source
 

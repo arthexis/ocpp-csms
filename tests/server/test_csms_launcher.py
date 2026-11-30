@@ -4,6 +4,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
+from tests.support import REPO_ROOT
 from types import SimpleNamespace
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from ocpp_csms.control import ControlServer
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 LAUNCHER = ROOT / "csms.sh"
 
 

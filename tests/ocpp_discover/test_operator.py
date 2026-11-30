@@ -6,19 +6,11 @@ import pytest
 
 from ocpp_discover import __main__ as command
 from ocpp_discover import diagnosis, handoff, operator
-from ocpp_discover.redirect import RedirectReceipt, WebSocketRequest
+from tests.ocpp_discover.helpers import make_receipt
+from functools import partial
 
 
-def receipt():
-    return RedirectReceipt(
-        interface="enp7s0",
-        listen_port=9100,
-        source_ip="172.16.5.40",
-        destination_ips=["172.16.5.1"],
-        requests=[WebSocketRequest("172.16.5.1", "172.16.5.1:8080", "/ocpp/CP7")],
-        captured_at="2026-10-05T00:00:00+00:00",
-        destination_port=8080,
-    )
+receipt = partial(make_receipt, interface="enp7s0")
 
 
 def test_status_is_read_only_and_does_not_load_private_adaptation(tmp_path, monkeypatch):

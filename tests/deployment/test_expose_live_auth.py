@@ -5,10 +5,11 @@ import importlib.util
 import socketserver
 import threading
 from pathlib import Path
+from tests.support import REPO_ROOT
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
 HELPER = ROOT / "scripts/verify_runtime_basic.py"
 ROLE = ROOT / "ansible/roles/ocpp_expose/tasks/main.yml"
 

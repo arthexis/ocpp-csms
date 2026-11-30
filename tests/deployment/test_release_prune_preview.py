@@ -2,13 +2,14 @@
 import importlib.util
 import json
 from pathlib import Path
+from tests.support import REPO_ROOT
 import subprocess
 import sys
 import tempfile
 import unittest
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_prune.py"
+SCRIPT = REPO_ROOT / "scripts" / "release_prune.py"
 spec = importlib.util.spec_from_file_location("release_prune_tested", SCRIPT)
 prune = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prune)

@@ -3,11 +3,11 @@ from types import SimpleNamespace
 import pytest
 
 from ocpp_discover import diagnosis, handoff, service
-from ocpp_discover.redirect import RedirectReceipt, WebSocketRequest
+from tests.ocpp_discover.helpers import make_receipt
+from functools import partial
 
 
-def receipt(*, port=8080, source_ip="172.16.5.40"):
-    return RedirectReceipt(interface="enp7s0", listen_port=9100, source_ip=source_ip, destination_ips=["172.16.5.1"], requests=[WebSocketRequest("172.16.5.1", f"172.16.5.1:{port}", "/ocpp/CP7")], captured_at="2026-10-05T00:00:00+00:00", destination_port=port)
+receipt = partial(make_receipt, interface="enp7s0")
 
 
 def discovery_result(adaptation=None):
