@@ -5,8 +5,16 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from ocpp_csms.config_report import configuration_snapshot
-from ocpp_csms.control import send_control
+def configuration_snapshot(*args, **kwargs):
+    # Catalog declarations never need charger configuration formatting.
+    from ocpp_csms.config_report import configuration_snapshot as render
+    return render(*args, **kwargs)
+
+
+async def send_control(*args, **kwargs):
+    # Import the protocol/control stack only on an actual admitted command.
+    from ocpp_csms.control import send_control as send
+    return await send(*args, **kwargs)
 
 TIMEOUT = 6
 MAX_INT = 2147483647
