@@ -243,8 +243,8 @@ def test_duplicate_stop_is_idempotent_and_summary_calculates_energy(tmp_path):
         "timestamp": "2026-06-18T17:44:40Z",
     }
 
-    store.record_transaction_stop("charger-a", stop)
-    store.record_transaction_stop("charger-a", stop)
+    store.commit_transaction_evidence("charger-a", "StopTransaction", stop)
+    store.commit_transaction_evidence("charger-a", "StopTransaction", stop)
 
     assert fetchone(
         tmp_path,

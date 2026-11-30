@@ -134,11 +134,6 @@ def _format_energy(energy_wh: int) -> str:
     return f"{energy_wh / 1000:.3f} kWh" if energy_wh >= 1000 else f"{energy_wh} Wh"
 
 
-def _transaction_energy(view: TransactionView) -> str:
-    energy_wh = transaction_energy_wh(view)
-    if energy_wh is None:
-        energy_wh = _live_energy_wh(view)
-    return _format_energy(energy_wh) if energy_wh is not None else "-"
 
 
 def _transaction_kwh(view: TransactionView) -> str:

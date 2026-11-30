@@ -3,8 +3,8 @@ import sqlite3
 
 import pytest
 
-from ocpp_csms.install_cutover import apply_schema_action, schema_action, verify_schema_integrity
-from ocpp_csms.schema import create_current_schema, database_path
+from ocpp_csms.install_cutover import schema_action, verify_schema_integrity
+from ocpp_csms.schema import create_current_schema, database_path, ensure_wal
 
 
 def test_schema_verification_current_database(tmp_path):
@@ -23,7 +23,7 @@ def test_schema_verification_rejects_older_database(tmp_path):
     with pytest.raises(RuntimeError, match="schema verification failed"):
         verify_schema_integrity(tmp_path)
     with pytest.raises(RuntimeError, match="older than required"):
-        apply_schema_action(tmp_path)
+        schema_action(tmp_path)
 
 
 def test_schema_verification_rejects_missing_db(tmp_path):
@@ -49,7 +49,7 @@ def test_wal_conversion_fails_closed_while_database_is_locked(tmp_path):
         blocker.rollback()
         blocker.close()
 
-    assert apply_schema_action(tmp_path) == "current"
+    ensure_wal(tmp_path)
     verify_schema_integrity(tmp_path)
     with sqlite3.connect(database) as db:
         assert db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
@@ -109,7 +109,7 @@ def test_existing_database_cutover_preserves_export_cursor_and_transaction_ident
     original_cursor = before["cursor"]["next"]
 
     assert schema_action(tmp_path) == "current"
-    assert apply_schema_action(tmp_path) == "current"
+    ensure_wal(tmp_path)
     verify_schema_integrity(tmp_path)
     restarted = EventStore(tmp_path)
     assert source_id(tmp_path) == original_source

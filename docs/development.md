@@ -46,7 +46,7 @@ See [README](../README.md) for entry points and the files in `docs/` for operati
 
 Preserve installed CLI grammar, exit status and machine-readable contracts, not just ordinary Python import sites. Reports invokes the active CSMS interpreter to import `ocpp_csms.cli.cli_data_dir`, `ocpp_csms.export_contract.export_contract` and `ocpp_csms.transaction_soc.transaction_soc`; its bounded WAL readers and source-activation checks depend on read-only SQLite v8, source identity and cursor semantics. GWay consumes `ocpp-csms status --json` and older CLI forms. Simulator's offline evidence readers are not recovery authorities.
 
-Keep import facades (`cli.parser`, `contracts`, `control`), object identity and supported patch seams, including `control.os`. Preserve historical SQL symbols used by tests unless external usage and schema equivalence are established; the current schema must not retain inferred transaction recovery tables. JSON archive adapters are diagnostic or reset/backup support, not a second allocator. Do not remove a compatibility method simply because its current callers are tests.
+Keep import facades (`cli.parser`, `contracts`, `control`), object identity and supported patch seams, including `control.os`. The current schema must not retain inferred transaction recovery tables; preserve exact DDL and verify equivalence when cleaning obsolete constants. JSON archives are optional start projections and reset/backup evidence, not a second allocator. Meter and stop evidence is stored only through SQLite. Do not remove a compatibility method simply because its current callers are tests.
 
 Before deleting private code, inspect static references, dynamic imports, subprocess snippets, console scripts, Ansible, tests and downstream repositories. Unknown external use is not negative proof. For test relocation preserve collected test IDs (apart from explicit path moves), assertions, fixture scopes, parametrization and pass/skip totals. Keep schema, export, TLS/auth, transaction identity, orphan/late evidence, Discover authorization and rollback regression coverage. Read-only reconciliation is distinct from retired inferred transaction recovery.
 
@@ -59,6 +59,6 @@ Use disposable databases and isolated network fixtures; never run tests against 
 - Render Markdown to catch escaped fences and broken links.
 - Keep environment-specific credentials, hostnames, and private operational details out of the repo.
 
-See [Discover maintainer and laboratory reference](discover-maintainer.md) for
-optional synthetic tests and advisory contracts. Those procedures are not
+See [Discover isolated laboratory reference](discover-maintainer.md) for
+optional isolated synthetic tests. Those procedures are not
 field recovery instructions.

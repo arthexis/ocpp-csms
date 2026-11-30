@@ -113,22 +113,6 @@ CREATE TABLE IF NOT EXISTS appliance_metadata (
 );
 """
 
-_SCHEMA_5_ADDITIONS_SQL = """
-CREATE TABLE IF NOT EXISTS transaction_recoveries (
-    transaction_id INTEGER PRIMARY KEY,
-    inferred_at TEXT NOT NULL,
-    last_activity_at TEXT NOT NULL,
-    last_meter_wh INTEGER,
-    reason TEXT NOT NULL,
-    reconciled_at TEXT,
-    FOREIGN KEY (transaction_id) REFERENCES transactions(transaction_id)
-);
-"""
-
-_SCHEMA_6_ADDITIONS_SQL = """
-ALTER TABLE connector_status ADD COLUMN info TEXT;
-"""
-
 _SCHEMA_7_ADDITIONS_SQL = """
 CREATE TABLE IF NOT EXISTS start_identities (
     charger_id TEXT NOT NULL,

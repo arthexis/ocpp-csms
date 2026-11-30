@@ -9,12 +9,10 @@ from pathlib import Path
 
 from ocpp_csms.cutover_evidence import has_committed_ocpp_evidence
 from ocpp_csms.schema_storage import plan_storage, prepare_storage
-from ocpp_csms.status import appliance_status
 from ocpp_csms.schema import (
     CURRENT_SCHEMA_VERSION,
     DATABASE_FILENAME,
     inspect_schema,
-    ensure_wal,
 )
 
 
@@ -34,11 +32,6 @@ def schema_action(data_dir: str | Path) -> str:
     raise RuntimeError(f"events database schema {info.version} is older than required {CURRENT_SCHEMA_VERSION}; prepare a new schema database")
 
 
-def apply_schema_action(data_dir: str | Path) -> str:
-    action = schema_action(data_dir)
-    if action != "create":
-        ensure_wal(data_dir)
-    return action
 
 
 def verify_schema_integrity(data_dir: str | Path) -> None:
@@ -116,27 +109,6 @@ def wait_for_reconnect(
         time.sleep(interval)
 
 
-def wait_for_any_connection(
-    data_dir: str | Path,
-    *,
-    timeout: float = 30.0,
-    interval: float = 0.5,
-) -> str | None:
-    """Wait until any charger is currently connected to this CSMS."""
-    if timeout < 0 or interval <= 0:
-        raise ValueError("invalid_wait_interval")
-    deadline = time.monotonic() + timeout
-    while True:
-        chargers = [
-            item.charger_id
-            for item in appliance_status(data_dir).get("chargers", [])
-            if item.connected
-        ]
-        if chargers:
-            return chargers[0]
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
 
 
 def _parser() -> argparse.ArgumentParser:

@@ -13,7 +13,7 @@ def test_prepare_reports_absent_without_creating_state(tmp_path, monkeypatch):
         "prepare_nftables_integration",
         lambda: (False, False),
     )
-    assert lifecycle.prepare_persistent_state(persistent_dir=persistent) == "absent"
+    assert lifecycle.prepare_persistent_state_report(persistent_dir=persistent)["state"] == "absent"
     assert not persistent.exists()
 
 
@@ -25,7 +25,7 @@ def test_prepare_preserves_valid_discovered_receipt(tmp_path, monkeypatch):
         "prepare_nftables_integration",
         lambda: (False, False),
     )
-    assert lifecycle.prepare_persistent_state(persistent_dir=persistent) == "preserved"
+    assert lifecycle.prepare_persistent_state_report(persistent_dir=persistent)["state"] == "preserved"
     assert handoff.load_discovered(persistent) == receipt()
 
 

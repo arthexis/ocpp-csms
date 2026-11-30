@@ -23,7 +23,7 @@ class OperationalReportTests(unittest.TestCase):
                    "timestamp": (self.now + timedelta(microseconds=tid)).isoformat()}
         transaction_id = self.store.commit_start("CP001", payload)
         if stop is not None:
-            self.store.record_transaction_stop("CP001", {
+            self.store.commit_transaction_evidence("CP001", "StopTransaction", {
                 "transaction_id": transaction_id, "meter_stop": stop,
                 "timestamp": (self.now + timedelta(minutes=10)).isoformat()
             })

@@ -141,12 +141,6 @@ def observe_endpoint(interface: str, *, listen_port: int, seconds: float) -> Red
         raise
 
 
-def observe_contradiction(expected: RedirectReceipt, *, seconds: float) -> RedirectReceipt | None:
-    """Passively return a different plaintext endpoint attempted by the expected charger."""
-    observed = observe_endpoint(expected.interface, listen_port=expected.listen_port, seconds=seconds)
-    if observed is None:
-        return None
-    return None if adaptation_identity(observed) == adaptation_identity(expected) else observed
 
 
 def adaptation_identity(receipt: RedirectReceipt) -> tuple[object, ...]:

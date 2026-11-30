@@ -57,21 +57,21 @@ def test_inspection_reports_configuration_mismatch_without_mutation(tmp_path, mo
 
 def test_passive_observation_ignores_absence(monkeypatch):
     monkeypatch.setattr(diagnosis.discover, "capture_passive_tcp", lambda interface, seconds: "")
-    assert diagnosis.observe_contradiction(receipt(), seconds=1) is None
+    assert diagnosis.observe_endpoint(receipt().interface, listen_port=receipt().listen_port, seconds=1) is None
 
 
 def test_passive_observation_returns_positive_endpoint_contradiction(monkeypatch):
     observed = receipt(port=9999)
     monkeypatch.setattr(diagnosis.discover, "capture_passive_tcp", lambda interface, seconds: "capture")
     monkeypatch.setattr(diagnosis.discover, "_websocket_receipt", lambda *args, **kwargs: observed)
-    assert diagnosis.observe_contradiction(receipt(), seconds=1) == observed
+    assert diagnosis.adaptation_identity(diagnosis.observe_endpoint(receipt().interface, listen_port=receipt().listen_port, seconds=1)) != diagnosis.adaptation_identity(receipt())
 
 
 def test_same_endpoint_is_not_a_contradiction(monkeypatch):
     expected = receipt()
     monkeypatch.setattr(diagnosis.discover, "capture_passive_tcp", lambda interface, seconds: "capture")
     monkeypatch.setattr(diagnosis.discover, "_websocket_receipt", lambda *args, **kwargs: expected)
-    assert diagnosis.observe_contradiction(expected, seconds=1) is None
+    assert diagnosis.adaptation_identity(diagnosis.observe_endpoint(expected.interface, listen_port=expected.listen_port, seconds=1)) == diagnosis.adaptation_identity(expected)
 
 
 def _run_observer(monkeypatch, lines, *, expected=None, policy=None):

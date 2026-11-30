@@ -97,8 +97,6 @@ def test_current_schema_v8_matches_composition_excluding_legacy_v5_v6(tmp_path):
         "CREATE TABLE IF NOT EXISTS connector_status (\n    info TEXT,", 1,
     )
     assert expected == schema.CURRENT_SCHEMA_SQL
-    assert "CREATE TABLE IF NOT EXISTS transaction_recoveries" in schema._SCHEMA_5_ADDITIONS_SQL
-    assert "ALTER TABLE connector_status ADD COLUMN info" in schema._SCHEMA_6_ADDITIONS_SQL
     assert "DROP TABLE IF EXISTS transaction_recoveries;" in expected
     with closing(sqlite3.connect(":memory:")) as independent:
         independent.executescript(expected)
@@ -141,27 +139,19 @@ def test_discover_proof_requires_exact_unique_session_and_new_inbound_event(tmp_
 
 
 @pytest.mark.asyncio
-async def test_diagnostic_archive_unknown_and_conflicting_evidence_never_fabricates(tmp_path):
+async def test_diagnostic_archive_remains_start_only(tmp_path):
+    store = EventStore(tmp_path)
     archive = TransactionArchive(tmp_path)
-    unknown = {"transaction_id": 57, "meter_value": []}
-    assert await archive.meter_values("cp-1", unknown) is None
-    assert await archive.stop("cp-1", {"transaction_id": 57}) is None
-    assert not list((tmp_path / "transactions").rglob("*.json"))
     start = {"connector_id": 1, "timestamp": "2026-10-01T00:00:00Z",
              "meter_start": 100, "id_tag": "card"}
-    await archive.diagnostic_start("cp-1", start, 57)
+    tx = store.commit_start("cp-1", start)
+    await archive.diagnostic_start("cp-1", start, tx)
     path, = (tmp_path / "transactions").rglob("*.json")
     original = path.read_bytes()
-    assert await archive.meter_values("cp-2", {"transaction_id": 57,
-                                             "meter_value": []}) is None
-    assert await archive.stop("cp-1", {"transaction_id": 57,
-                                      "connector_id": 2}) is None
-    assert await archive.stop("cp-1", {"transaction_id": 57,
-                                      "timestamp": "2026-09-30T23:59:59Z"}) is None
+    store.commit_transaction_evidence("cp-2", "MeterValues", {"transaction_id": tx, "meter_value": []})
+    store.commit_transaction_evidence("cp-2", "StopTransaction", {"transaction_id": tx, "meter_stop": 150, "timestamp": "2026-10-01T00:01:00Z"})
     assert path.read_bytes() == original
-    assert archive._conflict_reason(
-        json.loads(original), "cp-2", {"transaction_id": 57}
-    ) == "charge_point_mismatch"
+    assert TransactionQuery(tmp_path).get(tx).record["stop"] is None
 
 
 def test_event_store_stop_adapter_uses_sqlite_without_updating_optional_json(tmp_path):
@@ -171,8 +161,8 @@ def test_event_store_stop_adapter_uses_sqlite_without_updating_optional_json(tmp
     transaction_id = store.commit_start("cp-1", start)
     stop = {"transaction_id": transaction_id, "timestamp": "2026-10-01T00:01:00Z",
             "meter_stop": 150}
-    store.record_transaction_stop("cp-1", stop)
-    store.record_transaction_stop("cp-1", stop)  # idempotent duplicate
+    store.commit_transaction_evidence("cp-1", "StopTransaction", stop)
+    store.commit_transaction_evidence("cp-1", "StopTransaction", stop)  # idempotent duplicate
     view = TransactionQuery(tmp_path).get(transaction_id)
     assert view is not None and view.status == "stopped"
     assert view.record["energy_wh"] == 50

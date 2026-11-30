@@ -112,7 +112,3 @@ def load_rfid_authorization(data_dir: str | Path) -> RFIDAuthorization:
         return RFIDAuthorization(path, entries, True)
     except (OSError, csv.Error, UnicodeError, ValueError) as exc:
         return RFIDAuthorization(path, {}, False, str(exc))
-
-
-def authorize_rfid(data_dir: str | Path, rfid: str) -> str:
-    return load_rfid_authorization(data_dir).status(rfid)
