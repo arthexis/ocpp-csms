@@ -1,6 +1,7 @@
 """Stable control dispatch facade: resolution, family routing and error boundary."""
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 from .protocols import Session, SessionRegistry
 from ocpp_csms.session.commands import MissingOCPPResponse
@@ -30,8 +31,12 @@ async def dispatch_control(registry: SessionRegistry, request: dict[str, Any]) -
             return {"error": "charger_connected", "charger": cp}
         try:
             return {"ok": True, "response": await registry.reset_cp_data(cp)}
+        except sqlite3.Error:
+            # SQLite diagnostics can contain schema or evidence details.
+            # Keep the response bounded without losing the reset failure.
+            return {"error": "data_reset_failed", "detail": "database reset failed"}
         except (ValueError, OSError, RuntimeError) as exc:
-            return {"error": "data_reset_failed", "detail": str(exc)}
+            return {"error": "data_reset_failed", "detail": str(exc)[:512]}
     charger, request, resolution_error = _resolve_charger(registry, request)
     if resolution_error is not None:
         return resolution_error
