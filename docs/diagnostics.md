@@ -180,7 +180,7 @@ revoke them explicitly. The published set is a snapshot at grant time: repeat
 
 The default local destination is unchanged. With the coordinated Reports
 Collector support installed and existing protected /etc/ocpp-reports/forwarder.toml
-available to the authorized CSMS operator, Python 3.11+ can request a central
+available to the existing Reports identity, the CSMS operator can request a central
 upload without distributing TLS keys or permanent credentials to chargers.
 
     ocpp-csms diagnose request --cp CHARGER --destination collector --follow
@@ -188,8 +188,11 @@ upload without distributing TLS keys or permanent credentials to chargers.
     ocpp-csms diagnose list --destination collector
     ocpp-csms diagnose show --destination collector --id REQUEST_ID
 
-The CLI reserves an upload before sending GetDiagnostics, using the existing
-source token over verified HTTPS (no redirects). Only the temporary URL is
+The CLI uses a private pipe-only Reports helper before sending GetDiagnostics.
+Reports uses its existing source token over verified HTTPS (no redirects).
+Where the operator cannot read the configuration, the helper runs as
+ocpp-reports using existing noninteractive sudo authorization; no new ACL
+or permanent token is exposed to CSMS. If authorization is absent, fail closed. Only the temporary URL is
 sent to the charger. The local record contains a nonsecret request ID, not the
 URL or credential. The Collector binds the source and CP to the reservation,
 expires it after two hours, accepts one bounded archive, and confirms SHA-256

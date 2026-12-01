@@ -16,7 +16,7 @@ from ocpp_csms.session.commands import SessionCommands, MissingOCPPResponse
 CAP = "a"*64
 PATH = "/api/diagnostics/uploads/"+CAP+"/upload.bin"
 ORIGIN = "https://collector.example"
-CFG = ("site-a","synthetic-permanent-token",ORIGIN)
+CFG = ("site-a",None,ORIGIN)
 
 
 @pytest.fixture
@@ -60,7 +60,7 @@ def test_reservation_receipt_and_no_capability_persistence(tmp_path,simulated,mo
     assert current["result"] == "received"
     assert current["files"][0]["sha256"] == "b"*64
     assert CAP not in str(current)
-    assert CFG[1] not in str(current)
+    assert "synthetic-permanent-token" not in str(current)
 
 
 def test_reservation_retry_same_id_no_dispatch_on_failure(tmp_path,simulated,monkeypatch,capsys):
@@ -91,7 +91,7 @@ def test_cli_collector_follow_and_status(tmp_path,simulated,monkeypatch,capsys):
     status=parser.parse_args(["--data-dir",str(tmp_path),"diagnose","status","--destination","collector","--json"])
     assert cli.run_https_diagnostics(status)==0
     out=capsys.readouterr().out
-    assert "received" in out and CAP not in out and CFG[1] not in out
+    assert "received" in out and CAP not in out and "synthetic-permanent-token" not in out
 
 
 def test_untrusted_response_does_not_redirect_or_dispatch(tmp_path,simulated,monkeypatch):
@@ -130,3 +130,19 @@ def test_log_redaction_includes_exception():
     rec=logging.LogRecord("ocpp",logging.WARNING,"",1,"%s",(ORIGIN+PATH,),None)
     DiagnosticCapabilityFilter().filter(rec)
     assert CAP not in rec.getMessage()
+
+
+def test_reports_helper_uses_existing_identity_without_source_token(monkeypatch):
+    import json
+    calls=[]
+    def run(argv,**kwargs):
+        calls.append((argv,json.loads(kwargs["input"])))
+        return SimpleNamespace(returncode=0,stdout=json.dumps({"source_id":"site-a","origin":ORIGIN}))
+    monkeypatch.setattr(central.subprocess,"run",run)
+    monkeypatch.setattr(central.os,"access",lambda *a:False)
+    assert central.settings()==("site-a",None,ORIGIN)
+    assert calls[0][0]==["/usr/bin/sudo","-n","-u","ocpp-reports","--","/usr/local/bin/ocpp-reports","diagnose","capability"]
+    assert calls[0][1]=={"operation":"identity"}
+    monkeypatch.setattr(central.os,"access",lambda *a:True)
+    assert central.settings()==("site-a",None,ORIGIN)
+    assert calls[1][0]==["/usr/local/bin/ocpp-reports","diagnose","capability"]

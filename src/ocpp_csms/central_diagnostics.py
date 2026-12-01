@@ -6,13 +6,11 @@ import math
 import os
 import re
 import secrets
-import stat
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit, urlunsplit
-from urllib.request import Request, build_opener, HTTPRedirectHandler, ProxyHandler
+from urllib.parse import urlencode, urlsplit
 
 from .diagnostic_upload import _notifications
 
@@ -27,50 +25,60 @@ class Unavailable(ValueError):
     """Safe error; never include URL, token or remote response."""
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+REPORTS_CLI = "/usr/local/bin/ocpp-reports"
+
+
+def helper(message):
+    # Keep the long-lived source token within Reports. Where the operator
+    # lacks direct config access, use only its existing sudo authorization.
+    argv = [REPORTS_CLI,"diagnose","capability"]
+    if not os.access(CONFIG,os.R_OK):
+        argv = ["/usr/bin/sudo","-n","-u","ocpp-reports","--"]+argv
+    try:
+        result = subprocess.run(argv,input=json.dumps(message),text=True,
+                                stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                timeout=12,check=False)
+        if result.returncode or len(result.stdout)>16384:
+            raise ValueError()
+        value = json.loads(result.stdout)
+        if not isinstance(value,dict):
+            raise ValueError()
+        return value
+    except (OSError,subprocess.TimeoutExpired,ValueError):
+        raise Unavailable("Authorized Reports diagnostic helper unavailable") from None
 
 
 def settings():
+    result = helper({"operation":"identity"})
+    source,origin = result.get("source_id"),result.get("origin")
+    if not isinstance(source,str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}",source):
+        raise Unavailable("Invalid Reports source identity")
     try:
-        import tomllib  # Reports-supported Python >=3.11; local CSMS stays 3.10 compatible.
-        fd = os.open(CONFIG,os.O_RDONLY|os.O_NOFOLLOW)
-        with os.fdopen(fd,"rb") as file:
-            info = os.fstat(file.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o027:
-                raise ValueError()
-            doc = tomllib.load(file)
-        data = doc["forwarder"]
-        if set(doc) != {"forwarder"} or set(data) != {"source_id","token","endpoint"}:
+        u = urlsplit(origin)
+        if not isinstance(origin,str) or u.scheme!="https" or not u.hostname or u.path or u.query or u.fragment or u.username or u.password:
             raise ValueError()
-        if any(not isinstance(data[k],str) or not data[k].strip() for k in data):
-            raise ValueError()
-        u = urlsplit(data["endpoint"])
-        if u.scheme != "https" or not u.hostname or u.username or u.password or u.query or u.fragment or u.path.rstrip("/") != "/api/replication":
-            raise ValueError()
-        return data["source_id"],data["token"],urlunsplit((u.scheme,u.netloc,"","",""))
-    except (ImportError,OSError,KeyError,TypeError,ValueError):
-        raise Unavailable("Central diagnostics requires authorized Reports configuration and Python 3.11+") from None
+    except (TypeError,ValueError):
+        raise Unavailable("Invalid Reports TLS origin") from None
+    # None is intentional: CSMS never reads or holds the source bearer.
+    return source,None,origin
 
 
-def exchange(config, method, path, payload=None):
-    source, token, origin = config
-    body = json.dumps(payload).encode() if payload is not None else None
-    request = Request(origin+path,data=body,method=method,
-                      headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","Accept":"application/json"})
-    try:
-        # Never send the existing bearer to a redirect or ambient proxy.
-        with build_opener(ProxyHandler({}),NoRedirect()).open(request,timeout=8) as response:
-            raw = response.read(16385)
-        if len(raw) > 16384:
-            raise ValueError()
-        result = json.loads(raw)
-        if not isinstance(result,dict):
-            raise ValueError()
-        return result
-    except (HTTPError,URLError,OSError,ValueError):
-        raise Unavailable("Collector diagnostic request unavailable") from None
+def exchange(config,method,path,payload=None):
+    source,_,origin = config
+    if method=="POST" and path=="/api/diagnostics/requests" and isinstance(payload,dict):
+        message = {"operation":"reserve","source_id":source,"origin":origin,
+                   "request_id":payload["request_id"],"cp":payload["cp"]}
+    elif method=="GET" and path.startswith("/api/diagnostics/requests/"):
+        rid = urlsplit(path).path.rsplit("/",1)[-1]
+        if not ID.fullmatch(rid):
+            raise Unavailable("Invalid diagnostic request")
+        message = {"operation":"status","source_id":source,"origin":origin,"request_id":rid}
+    else:
+        raise Unavailable("Invalid diagnostic helper operation")
+    result = helper(message)
+    if result.get("source_id")!=source or result.get("origin")!=origin or not isinstance(result.get("response"),dict):
+        raise Unavailable("Reports diagnostic identity changed")
+    return result["response"]
 
 
 def records(data_dir):
@@ -103,7 +111,7 @@ def prepare(data_dir, charger):
     config = settings()
     source, _, origin = config
     rid = secrets.token_hex(16)
-    record = {"id":rid,"source_id":source,"charger":charger,"destination":"collector",
+    record = {"id":rid,"source_id":source,"origin":origin,"charger":charger,"destination":"collector",
               "created_at":datetime.now(timezone.utc).isoformat(),"result":"reservation_unconfirmed",
               "suggested_file":None}
     save(data_dir,record)
@@ -161,9 +169,7 @@ def get_request(data_dir,rid):
     record = read(data_dir,rid)
     result = observed(data_dir,record)
     try:
-        config = settings()
-        if config[0] != record["source_id"]:
-            raise Unavailable("Source identity changed")
+        config = (record["source_id"],None,record["origin"])
         response = exchange(config,"GET","/api/diagnostics/requests/"+rid+"?"+urlencode({"source_id":config[0]}))
         state = response.get("state")
         if (response.get("schema") != "ocpp-reports/diagnostic-status/v1"
