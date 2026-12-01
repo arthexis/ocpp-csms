@@ -268,13 +268,24 @@ class SessionCommands:
         self._record("GetDiagnostics", payload, direction="out")
         # Serialize with all outgoing commands before temporarily overriding
         # the library timeout; the library's own CALL lock remains untouched.
-        response = await self._call_serialized(
-            call.GetDiagnosticsPayload(
-                location=location, retries=retries, retry_interval=retry_interval,
-                start_time=start_time, stop_time=stop_time,
-            ),
-            response_timeout=response_timeout,
-        )
+        from ocpp_csms.diagnostic_secrets import CAPABILITY
+        central = CAPABILITY.search(parts.path) is not None
+        try:
+            response = await self._call_serialized(
+                call.GetDiagnosticsPayload(
+                    location=location, retries=retries, retry_interval=retry_interval,
+                    start_time=start_time, stop_time=stop_time,
+                ),
+                response_timeout=response_timeout,
+            )
+        except Exception:
+            if central:
+                raise MissingOCPPResponse("Central diagnostic response unconfirmed") from None
+            raise
+        if central and response is not None:
+            # Central archive filenames are normalized; an echoed signed URL
+            # must never reach SQLite, the control response, or replication.
+            response = call_result.GetDiagnosticsPayload()
         self._record("GetDiagnostics", dict(response.__dict__), direction="in")
         return response
 
