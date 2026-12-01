@@ -162,6 +162,8 @@ class CSMSServer:
             LOGGER.exception("Could not persist runtime event %s", event)
 
     async def serve_forever(self) -> None:
+        from .diagnostic_secrets import install_filter
+        install_filter()
         # Evidence is stored in SQLite; do not duplicate every OCPP frame in journald.
         logging.getLogger("ocpp").setLevel(logging.WARNING)
         logging.getLogger("websockets").setLevel(logging.WARNING)

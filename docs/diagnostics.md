@@ -175,3 +175,30 @@ passwords. `--revoke` disables that CP's grant and removes only published copies
 not the diagnostic uploads. Grants do **not** expire automatically; operators must
 revoke them explicitly. The published set is a snapshot at grant time: repeat
 `serve` to include newly arrived files (the password will rotate).
+
+## Central Collector destination (opt-in)
+
+The default local destination is unchanged. With the coordinated Reports
+Collector support installed and existing protected /etc/ocpp-reports/forwarder.toml
+available to the authorized CSMS operator, Python 3.11+ can request a central
+upload without distributing TLS keys or permanent credentials to chargers.
+
+    ocpp-csms diagnose request --cp CHARGER --destination collector --follow
+    ocpp-csms diagnose status --cp CHARGER --destination collector
+    ocpp-csms diagnose list --destination collector
+    ocpp-csms diagnose show --destination collector --id REQUEST_ID
+
+The CLI reserves an upload before sending GetDiagnostics, using the existing
+source token over verified HTTPS (no redirects). Only the temporary URL is
+sent to the charger. The local record contains a nonsecret request ID, not the
+URL or credential. The Collector binds the source and CP to the reservation,
+expires it after two hours, accepts one bounded archive, and confirms SHA-256
+and bytes after indexing. Status/show query the exact request; list shows local
+request history and time-correlated notifications without making remote calls.
+
+Uploaded from the charger is not proof of receipt. A Collector failure does
+not trigger an automatic local or HTTP fallback. Explicitly select
+--destination local if desired. Direct central transfer requires charger DNS,
+Internet routing and CA trust, which must be verified with the actual charger.
+Deploy the compatible Collector before enabling this mode; no CSMS listener or
+network configuration changes are needed.

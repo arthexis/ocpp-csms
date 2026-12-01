@@ -11,7 +11,7 @@ from ocpp_csms.cli.transactions import resolve_time
 from ocpp_csms.cli.maintenance_validation import validate_transfer_url, validate_retry_options
 from ocpp_csms.cli.maintenance_transport import maintenance_control, MaintenanceControlError
 from ocpp_csms.evidence.diagnostics import events_between
-from ocpp_csms import diagnostic_upload
+from ocpp_csms import diagnostic_upload, central_diagnostics
 
 
 _ACTIONS = {"GetDiagnostics", "DiagnosticsStatusNotification"}
@@ -36,11 +36,13 @@ def add_diagnostics_command(subcommands):
     request.add_argument("--retries", type=int)
     request.add_argument("--retry-interval", type=int)
     request.add_argument("--limit", type=int, default=None, help="Maximum seconds to wait for OCPP response (default: unlimited)")
+    request.add_argument("--destination", choices=("local","collector"), default="local", help="Explicit diagnostic upload destination")
     request.add_argument("--follow", action="store_true", help="Follow charger status and file receipt until completion or failure")
     request.add_argument("--json", action="store_true")
     for name in ("status", "list", "show"):
         op = ops.add_parser(name, help="Inspect locally received diagnostic uploads")
         op.add_argument("--cp", dest="charger", help="Filter by charge point ID")
+        op.add_argument("--destination", choices=("local","collector"), default="local")
         op.add_argument("--json", action="store_true")
         if name == "show":
             op.add_argument("--id", help="Upload request ID; default: latest")
@@ -49,6 +51,8 @@ def add_diagnostics_command(subcommands):
 
 def run_https_diagnostics(args):
     op = args.diagnostic_operation
+    central = getattr(args,"destination","local") == "collector"
+    backend = central_diagnostics if central else diagnostic_upload
     if op == "request":
         if args.limit is not None and args.limit < 1:
             print("error: --limit must be a positive number of seconds")
@@ -66,12 +70,25 @@ def run_https_diagnostics(args):
         # Dispatch in a daemon worker so an independently reported Uploading
         # can acknowledge the request even if the CALLRESULT never arrives.
         # The server owns the outgoing OCPP task after the control socket closes.
-        record, location = diagnostic_upload.prepare(args.data_dir, args.charger)
+        if central:
+            args.location = "https://invalid.example/upload"
+            try:
+                _request(args)
+            except ValueError:
+                print("Invalid diagnostic request options.")
+                return 1
+        try:
+            record, location = backend.prepare(args.data_dir, args.charger)
+        except (central_diagnostics.Unavailable, OSError):
+            if central:
+                print("Collector reservation unavailable; no charger request sent.")
+                return 1
+            raise
         args.location = location
         try:
             request_payload = _request(args)
         except ValueError:
-            diagnostic_upload.mark_timeout(args.data_dir, record["id"])
+            backend.mark_timeout(args.data_dir, record["id"])
             print("Invalid diagnostic request options.")
             return 1
 
@@ -84,7 +101,7 @@ def run_https_diagnostics(args):
                 )
                 if not isinstance(outcome["payload"], dict):
                     raise ValueError("invalid diagnostics response")
-                diagnostic_upload.record_response(args.data_dir, record["id"], outcome["payload"])
+                backend.record_response(args.data_dir, record["id"], outcome["payload"])
             except (MaintenanceControlError, ValueError, OSError):
                 # Never print original exception; it can contain the bearer URL.
                 outcome["error"] = "response_unconfirmed"
@@ -98,8 +115,11 @@ def run_https_diagnostics(args):
         last_result = None
         try:
             while True:
-                entries = diagnostic_upload.list_requests(args.data_dir, charger=args.charger)
-                current = next((item for item in entries if item["id"] == record["id"]), None)
+                if central:
+                    current = backend.get_request(args.data_dir, record["id"])
+                else:
+                    entries = backend.list_requests(args.data_dir, charger=args.charger)
+                    current = next((item for item in entries if item["id"] == record["id"]), None)
                 if current:
                     for notification in current.get("notifications", []):
                         marker = (notification["at"], notification["status"])
@@ -114,45 +134,54 @@ def run_https_diagnostics(args):
                             print("Charger reports UploadFailed.", flush=True)
                     if current["result"] in ("charger_uploading", "charger_uploaded", "charger_uploadfailed", "received"):
                         acknowledged = True
+                if central and current and current["result"] in ("expired","revoked"):
+                    print("Collector upload reservation "+current["result"]+".")
+                    return 1
                 if completion.is_set() and "payload" in outcome:
                     acknowledged = True
                 if not acknowledged:
                     if completion.is_set() and "error" in outcome:
-                        diagnostic_upload.mark_timeout(args.data_dir, record["id"])
+                        backend.mark_timeout(args.data_dir, record["id"])
                         print("GetDiagnostics response unconfirmed; upload destination remains available.")
                         return 1
                     if args.limit is not None and time.monotonic() - started >= args.limit:
                         print("Initial acknowledgement not observed before --limit; upload destination remains available.")
                         return 1
                 elif not args.follow:
-                    print("Initial acknowledgement observed; use diagnose status to inspect later upload results.")
+                    print("Initial acknowledgement observed; use diagnose status"+(" --destination collector" if central else "")+" to inspect later upload results.")
                     return 0
                 if args.follow and current and current["result"] in ("received", "charger_uploadfailed"):
                     return 0 if current["result"] == "received" else 1
-                time.sleep(0.5)
+                time.sleep(2 if central else 0.5)
         except KeyboardInterrupt:
             print("Stopped following; the upload request remains recorded.")
             return 130
-    records = diagnostic_upload.list_requests(args.data_dir, charger=args.charger)
+    records = backend.list_requests(args.data_dir, charger=args.charger)
     if op == "status":
         records = records[:1]
     elif op == "show" and args.id:
         records = [r for r in records if r["id"] == args.id]
     elif op == "show":
         records = records[:1]
+    if central and op in ("status","show"):
+        records = [backend.get_request(args.data_dir,r["id"]) for r in records]
     if args.json:
         # IDs are capabilities for the internal directory, never emit them in JSON.
-        print(json.dumps({"requests": [{k: v for k, v in r.items() if k != "id"} for r in records]}, ensure_ascii=False))
+        print(json.dumps({"requests": [{k: v for k, v in r.items() if central or k != "id"} for r in records]}, ensure_ascii=False))
         return 0
     if not records:
-        print("No local HTTPS diagnostic requests.")
+        print("No "+("central" if central else "local HTTPS")+" diagnostic requests.")
         return 0
     for entry in records:
         if entry.get("notifications"):
             print("  Charger evidence (time-correlated): " + " -> ".join(n["status"] for n in entry["notifications"]))
         print(f"{entry['created_at']} {entry.get('charger') or '-'} {entry['result']} "
               f"files={len(entry['files'])} suggested={entry.get('suggested_file') or '-'}")
-        if op == "show":
+        if central:
+            print(f"  request={entry['id']} collector={entry.get('collector_status','not_queried')}")
+            for f in entry["files"]:
+                print(f"  SHA-256={f['sha256']} bytes={f['bytes']}")
+        elif op == "show":
             for f in entry["files"]:
                 print(f"  {f['name']} ({f['bytes']} bytes) — {diagnostic_upload.archive_directory(entry['id']) / f['name']}")
                 for line in diagnostic_upload.inspect_file(diagnostic_upload.ROOT / entry["id"] / f["name"]):
