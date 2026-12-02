@@ -229,7 +229,9 @@
         name: ocpp-charger-ntp.service
         daemon_reload: true
         enabled: "{{ charger_network_ntp | default(true) | bool }}"
-        state: "{{ ('restarted' if (charger_network_ntp_code.changed or charger_network_ntp_unit.changed) else 'started') if (charger_network_ntp | default(true) | bool) else 'stopped' }}"
+        state: >-
+          {{ ('restarted' if (charger_network_ntp_code.changed or charger_network_ntp_unit.changed)
+          else 'started') if (charger_network_ntp | default(true) | bool) else 'stopped' }}
 
     - name: Record managed ownership after successful configuration
       ansible.builtin.copy:
