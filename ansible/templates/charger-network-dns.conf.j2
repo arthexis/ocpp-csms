@@ -1,0 +1,12 @@
+port=1053
+listen-address={{ charger_network_local_ip }}
+bind-dynamic
+no-resolv
+no-hosts
+local=/#/
+host-record=collector.gelectriic.com,{{ charger_network_collector_ip }},60
+{% if charger_network_ntp | default(true) | bool %}
+host-record=0.pool.ntp.org,{{ charger_network_local_ip }},60
+{% endif %}
+log-queries=extra
+log-facility=-

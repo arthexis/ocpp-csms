@@ -1,0 +1,243 @@
+---
+- name: Require an explicit dedicated physical peer and approved destination
+  ansible.builtin.assert:
+    that:
+      - charger_network_interface is defined
+      - charger_network_uplink is defined
+      - charger_network_local_ip is defined
+      - charger_network_peer_ip is defined
+      - charger_network_peer_mac is defined
+      - charger_network_cp is defined
+      - charger_network_collector_ip is defined
+      - charger_network_interface is match('^[a-zA-Z0-9_.-]{1,15}$')
+      - charger_network_uplink is match('^[a-zA-Z0-9_.-]{1,15}$')
+      - charger_network_interface != charger_network_uplink
+      - charger_network_peer_mac is match('^([0-9a-f]{2}:){5}[0-9a-f]{2}$')
+      - charger_network_cp is match('^[A-Za-z0-9_.-]+$')
+    fail_msg: Explicitly identify the dedicated charger link, live peer and approved Collector IPv4.
+
+- name: Attest dedicated local address, live peer and current Collector resolution
+  become: true
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import ipaddress, json, socket, subprocess, sys
+        iface, uplink, local, peer, mac, collector = sys.argv[1:]
+        local, peer, collector = map(ipaddress.IPv4Address, (local, peer, collector))
+        assert local != peer and collector.is_global
+        def ip(*args):
+            return json.loads(subprocess.check_output(["ip", "-j", *args], text=True))
+        rows = ip("address", "show", "dev", iface)
+        assert len(rows) == 1 and "LOWER_UP" in rows[0]["flags"]
+        assert any(x.get("local") == str(local) and peer in
+                   ipaddress.IPv4Network(f"{local}/{x['prefixlen']}", strict=False)
+                   for x in rows[0]["addr_info"] if x.get("family") == "inet")
+        neighbors = [x for x in ip("neigh", "show", "dev", iface)
+                     if x.get("lladdr") and not set(x.get("state", [])) & {"FAILED", "INCOMPLETE"}]
+        assert any(x.get("dst") == str(peer) and x.get("lladdr") == mac for x in neighbors)
+        assert {x["lladdr"] for x in neighbors} == {mac}, "link is not dedicated"
+        route = ip("route", "get", str(collector), "from", str(peer), "iif", iface)
+        assert route[0]["dev"] == uplink
+        assert str(collector) in {x[4][0] for x in socket.getaddrinfo(
+            "collector.gelectriic.com", 443, socket.AF_INET, socket.SOCK_STREAM)}
+        assert open("/proc/sys/net/ipv4/ip_forward").read().strip() == "1"
+      - "{{ charger_network_interface }}"
+      - "{{ charger_network_uplink }}"
+      - "{{ charger_network_local_ip }}"
+      - "{{ charger_network_peer_ip }}"
+      - "{{ charger_network_peer_mac }}"
+      - "{{ charger_network_collector_ip }}"
+  changed_when: false
+  check_mode: false
+
+- name: Verify active OCPP peer socket without touching the charger
+  become: true
+  ansible.builtin.command:
+    argv: [ss, -Htn, state, established, "( sport = :9000 )"]
+  register: charger_network_sockets
+  changed_when: false
+  check_mode: false
+  failed_when: (charger_network_peer_ip ~ ':') not in charger_network_sockets.stdout
+
+- name: Require idle CSMS and no recorded active reservations
+  ansible.builtin.command:
+    argv: "{{ item.argv }}"
+  loop:
+    - argv: ["{{ charger_network_cli | default('ocpp-csms') }}", txn, --active]
+      expected: No transactions.
+    - argv: ["{{ charger_network_cli | default('ocpp-csms') }}", reserve, --cp, "{{ charger_network_cp }}"]
+      expected: No matching reservation evidence.
+  register: charger_network_idle
+  changed_when: false
+  check_mode: false
+  failed_when: charger_network_idle.stdout | trim != item.expected
+
+- name: Verify boot firewall is already managed and enabled
+  become: true
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, nftables.service]
+  changed_when: false
+  check_mode: false
+
+- name: Inspect pilot and managed files
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /etc/ocpp-charger-egress.nft
+    - /etc/ocpp-charger-dns.conf
+    - /etc/systemd/system/ocpp-charger-ntp.service
+    - /etc/systemd/system/ocpp-charger-dns.service
+    - /usr/local/lib/ocpp-charger-sntp.py
+    - /var/lib/ocpp-charger-network/managed
+  register: charger_network_existing
+
+- name: Require explicit adoption of unmanaged pilot files
+  ansible.builtin.assert:
+    that:
+      - not (charger_network_existing.results | selectattr('stat.exists') | list | length > 0)
+        or charger_network_existing.results[-1].stat.exists
+        or (charger_network_adopt_existing | default(false) | bool)
+
+- name: Reconcile optional network services
+  become: true
+  when: not ansible_check_mode
+  block:
+    - name: Require preinstalled tools without package replacement
+      ansible.builtin.command:
+        argv: [test, -x, "{{ item }}"]
+      loop: [/usr/sbin/dnsmasq, /usr/sbin/nft, /usr/bin/python3]
+      changed_when: false
+
+    - name: Create private state directory
+      ansible.builtin.file:
+        path: /var/lib/ocpp-charger-network
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Create dedicated unprivileged time service account
+      ansible.builtin.user:
+        name: ocpp-charger-ntp
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    - name: Stage restricted DNS configuration
+      ansible.builtin.template:
+        src: ../templates/charger-network-dns.conf.j2
+        dest: /etc/ocpp-charger-dns.conf
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        validate: /usr/sbin/dnsmasq --test --conf-file=%s
+      register: charger_network_dns_conf
+
+    - name: Install standalone DNS unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ocpp-charger-dns.service
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+        content: |
+          [Unit]
+          Description=Restricted DNS for dedicated charger
+          After=NetworkManager.service
+          [Service]
+          Type=simple
+          ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/ocpp-charger-dns.conf --pid-file=
+          Restart=on-failure
+          RestartSec=2
+          NoNewPrivileges=yes
+          [Install]
+          WantedBy=multi-user.target
+      register: charger_network_dns_unit
+
+    - name: Install time responder
+      ansible.builtin.copy:
+        src: ../../scripts/charger_network_sntp.py
+        dest: /usr/local/lib/ocpp-charger-sntp.py
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: charger_network_ntp_code
+
+    - name: Install standalone time unit
+      ansible.builtin.template:
+        src: ../templates/charger-network-ntp.service.j2
+        dest: /etc/systemd/system/ocpp-charger-ntp.service
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: charger_network_ntp_unit
+
+    - name: Stage nftables policy with backup
+      ansible.builtin.template:
+        src: ../templates/charger-network.nft.j2
+        dest: /etc/ocpp-charger-egress.nft
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: charger_network_rules
+
+    - name: Preserve other boot firewall includes
+      ansible.builtin.lineinfile:
+        path: /etc/nftables.conf
+        line: 'include "/etc/ocpp-charger-egress.nft"'
+        regexp: '^include "/etc/ocpp-charger-egress[.]nft"$'
+        backup: true
+        validate: /usr/sbin/nft -c -f %s
+
+    - name: Validate complete boot policy without reloading it
+      ansible.builtin.command:
+        argv: [/usr/sbin/nft, -c, -f, /etc/nftables.conf]
+      changed_when: false
+
+    - name: Reconcile only the dedicated firewall table atomically
+      ansible.builtin.script: ../../scripts/charger_network_firewall.py
+      args:
+        executable: python3
+      register: charger_network_firewall
+      changed_when: "'changed' in charger_network_firewall.stdout"
+
+    - name: Enable and reconcile local DNS only
+      ansible.builtin.systemd_service:
+        name: ocpp-charger-dns.service
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if (charger_network_dns_conf.changed or charger_network_dns_unit.changed) else 'started' }}"
+
+    - name: Enable and reconcile local NTP only
+      ansible.builtin.systemd_service:
+        name: ocpp-charger-ntp.service
+        daemon_reload: true
+        enabled: "{{ charger_network_ntp | default(true) | bool }}"
+        state: "{{ ('restarted' if (charger_network_ntp_code.changed or charger_network_ntp_unit.changed) else 'started') if (charger_network_ntp | default(true) | bool) else 'stopped' }}"
+
+    - name: Record managed ownership after successful configuration
+      ansible.builtin.copy:
+        dest: /var/lib/ocpp-charger-network/managed
+        content: "charger-network-v1\n"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Verify the charger remains connected
+      ansible.builtin.command:
+        argv: [ss, -Htn, state, established, "( sport = :9000 )"]
+      register: charger_network_final_socket
+      changed_when: false
+      failed_when: (charger_network_peer_ip ~ ':') not in charger_network_final_socket.stdout
+
+- name: Report read-only check-mode preflight
+  ansible.builtin.debug:
+    msg: "Preflight only; no service, DNS or firewall changes were made."
+  when: ansible_check_mode

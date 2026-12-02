@@ -1,0 +1,35 @@
+{% set link = 'iifname "' ~ charger_network_interface ~ '"' %}
+{% set peer = link ~ ' ether saddr ' ~ charger_network_peer_mac ~ ' ip saddr ' ~ charger_network_peer_ip %}
+table inet ocpp_charger_egress {
+ chain dns_redirect {
+  type nat hook prerouting priority -110; policy accept;
+{% if charger_network_ping_compat | default(false) | bool %}
+  {{ peer }} ip daddr 8.8.8.8 icmp type echo-request counter dnat ip to {{ charger_network_local_ip }} comment "charger-ping-compat"
+{% endif %}
+  {{ peer }} udp dport 53 counter redirect to :1053
+  {{ peer }} tcp dport 53 counter redirect to :1053
+ }
+ chain local_guard {
+  type filter hook input priority -10; policy accept;
+  {{ link }} ether saddr {{ charger_network_peer_mac }} udp sport 68 udp dport 67 counter accept
+  {{ peer }} ip daddr {{ charger_network_local_ip }} tcp dport 9000 counter accept
+  {{ peer }} ip daddr {{ charger_network_local_ip }} udp dport 1053 counter accept
+  {{ peer }} ip daddr {{ charger_network_local_ip }} tcp dport 1053 counter accept
+{% if charger_network_ntp | default(true) | bool %}
+  {{ peer }} ip daddr {{ charger_network_local_ip }} udp dport 123 counter accept
+{% endif %}
+{% if charger_network_ping_compat | default(false) | bool %}
+  {{ peer }} ip daddr {{ charger_network_local_ip }} ct original ip daddr 8.8.8.8 icmp type echo-request counter accept
+{% endif %}
+  iifname != "lo" ip daddr {{ charger_network_local_ip }} udp dport { 123, 1053 } counter drop
+  iifname != "lo" ip daddr {{ charger_network_local_ip }} tcp dport 1053 counter drop
+  {{ link }} limit rate 10/second log prefix "OCPP charger local deny "
+  {{ link }} counter drop
+ }
+ chain outbound_guard {
+  type filter hook forward priority -10; policy accept;
+  {{ peer }} ip daddr {{ charger_network_collector_ip }} oifname "{{ charger_network_uplink }}" tcp dport 443 counter accept
+  {{ link }} limit rate 10/second log prefix "OCPP charger egress deny "
+  {{ link }} counter drop
+ }
+}
