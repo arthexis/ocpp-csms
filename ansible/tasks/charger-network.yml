@@ -74,6 +74,15 @@
   check_mode: false
   failed_when: charger_network_idle.stdout | trim != item.expected
 
+- name: Require all charger connectors to be available
+  ansible.builtin.command:
+    argv: ["{{ charger_network_cli | default('ocpp-csms') }}", status]
+  register: charger_network_status
+  changed_when: false
+  check_mode: false
+  failed_when: >-
+    (charger_network_status.stdout_lines | select('match', '^' ~ charger_network_cp ~ '\\s+.*Available\\s+Available\\s+Available\\s+') | list | length) != 1
+
 - name: Verify boot firewall is already managed and enabled
   become: true
   ansible.builtin.command:
@@ -206,7 +215,7 @@
       args:
         executable: python3
       register: charger_network_firewall
-      changed_when: "'changed' in charger_network_firewall.stdout"
+      changed_when: charger_network_firewall.stdout | trim == 'changed'
 
     - name: Enable and reconcile local DNS only
       ansible.builtin.systemd_service:
