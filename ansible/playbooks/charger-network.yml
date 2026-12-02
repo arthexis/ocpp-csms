@@ -1,0 +1,9 @@
+---
+- name: Optional dedicated charger network
+  hosts: all
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Configure explicitly opted-in charger networks
+      ansible.builtin.include_tasks: ../tasks/charger-network.yml
+      when: charger_network_enabled | default(false) | bool

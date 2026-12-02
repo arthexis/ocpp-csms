@@ -176,6 +176,7 @@ jobs:
           ansible-playbook ansible/playbooks/install.yml -i localhost, --syntax-check
           ansible-playbook ansible/playbooks/expose.yml -i localhost, --syntax-check
           ansible-playbook ansible/playbooks/uninstall.yml -i localhost, --syntax-check
+          ansible-playbook ansible/playbooks/charger-network.yml -i localhost, --syntax-check
 
       - name: Ansible lint
         run: ansible-lint --profile basic ansible/
