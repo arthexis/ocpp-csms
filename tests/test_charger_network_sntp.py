@@ -23,7 +23,7 @@ def test_reply_copies_originate_and_reports_stratum():
     assert struct.unpack("!II", reply[40:48])[0] >= struct.unpack("!II", reply[32:40])[0]
 
 
-@pytest.mark.parametrize("request", [b"", bytes(48), bytes([0x24]) + bytes(47)])
-def test_bad_requests_are_rejected(request):
+@pytest.mark.parametrize("packet", [b"", bytes(48), bytes([0x24]) + bytes(47)])
+def test_bad_requests_are_rejected(packet):
     with pytest.raises(ValueError):
-        sntp.response(request, time.time_ns(), (2, bytes(4), 0, 0))
+        sntp.response(packet, time.time_ns(), (2, bytes(4), 0, 0))
