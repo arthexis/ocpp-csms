@@ -107,13 +107,28 @@
       loop: ["{{ mcp_registry }}", "{{ mcp_manifest }}", "{{ mcp_policy }}"]
       register: mcp_paths
 
+    - name: Inspect the trusted parent when the registry is not installed
+      ansible.builtin.stat:
+        path: "{{ mcp_registry | dirname }}"
+        follow: false
+        get_checksum: false
+      when: not mcp_paths.results[0].stat.exists
+      register: mcp_registry_parent
+
+    - name: Validate the trusted parent before allowing first registration
+      ansible.builtin.assert:
+        that:
+          - mcp_registry_parent.stat.isdir | default(false)
+          - not (mcp_registry_parent.stat.islnk | default(true))
+          - mcp_registry_parent.stat.uid == 0
+          - not mcp_registry_parent.stat.wgrp and not mcp_registry_parent.stat.woth
+      when: not mcp_paths.results[0].stat.exists
+
     - name: Reject unsafe registry or existing files
       ansible.builtin.assert:
         that:
-          - safe_dir.isdir | default(false)
-          - not (safe_dir.islnk | default(true))
-          - safe_dir.uid == 0
-          - not safe_dir.wgrp and not safe_dir.woth
+          - not safe_dir.exists or (safe_dir.isdir and not safe_dir.islnk
+            and safe_dir.uid == 0 and not safe_dir.wgrp and not safe_dir.woth)
           - not item.exists or (item.isreg and not item.islnk and item.uid == 0
             and not item.wgrp and not item.woth and item.nlink == 1 and item.size <= 8192)
       vars:
@@ -147,6 +162,17 @@
     - name: Publish exactly the read-only registration without touching the writer
       when: mcp_apply
       block:
+        - name: Create only the standard provider registry when it is absent
+          become: true
+          ansible.builtin.file:
+            path: "{{ mcp_registry }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          when: not mcp_paths.results[0].stat.exists
+          register: mcp_registry_created
+
         - name: Publish missing ocpp registration only
           become: true
           ansible.builtin.copy:
@@ -197,6 +223,15 @@
             path: "{{ mcp_manifest }}"
             state: absent
           when: mcp_published.changed | default(false)
+
+        - name: Remove only the newly created registry if still empty
+          become: true
+          ansible.builtin.command:
+            argv: [rmdir, --, "{{ mcp_registry }}"]
+          register: mcp_empty_cleanup
+          failed_when: false
+          changed_when: mcp_empty_cleanup.rc == 0
+          when: mcp_registry_created.changed | default(false)
 
         - name: Stop after unsuccessful read-only registration
           ansible.builtin.fail:
