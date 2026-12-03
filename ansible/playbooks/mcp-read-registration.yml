@@ -1,0 +1,203 @@
+---
+- name: Register only the already running CSMS read provider
+  hosts: localhost
+  connection: local
+  gather_facts: true
+  vars:
+    mcp_current: "{{ ansible_facts.env.HOME }}/.local/share/ocpp-csms/current"
+    mcp_release: "{{ ansible_facts.env.HOME }}/.local/share/ocpp-csms/releases/{{ mcp_revision[:12] }}"
+    mcp_storage_root: "{{ ansible_facts.env.HOME }}/ocpp-csms-data"
+    mcp_service: ocpp-csms.service
+    mcp_executable: "{{ mcp_release }}/venv/bin/ocpp-csms-mcp"
+    mcp_registry: /etc/gway-mcp-providers
+    mcp_manifest: /etc/gway-mcp-providers/ocpp.json
+    mcp_policy: /etc/ocpp-csms-mcp-policy.json
+    mcp_read_policy: {enabled: true, execute: false}
+    mcp_disabled_policy: {enabled: false, execute: false}
+    mcp_writer_fingerprint: [systemctl, show, ocpp-csms.service, -p, MainPID, -p, ExecMainStartTimestampMonotonic]
+
+  tasks:
+    - name: Require explicit local target and independently verified active artifact
+      ansible.builtin.assert:
+        that:
+          - not ansible_check_mode
+          - ansible_facts.user_uid | int != 0
+          - ansible_facts.hostname == mcp_node
+          - mcp_node is match('^[a-z0-9][a-z0-9-]{1,63}$')
+          - mcp_revision is match('^[a-f0-9]{40}$')
+          - mcp_provider_sha256 is match('^[a-f0-9]{64}$')
+          - mcp_apply is boolean
+      no_log: true
+
+    - name: Check that the active pointer selects the expected immutable release
+      ansible.builtin.command:
+        argv: [readlink, -e, "{{ mcp_current }}"]
+      register: mcp_current_result
+      changed_when: false
+
+    - name: Check reviewed provider entry point
+      ansible.builtin.stat:
+        path: "{{ mcp_executable }}"
+        follow: false
+        checksum_algorithm: sha256
+      register: mcp_entry
+
+    - name: Require matching current release and provider digest
+      ansible.builtin.assert:
+        that:
+          - mcp_current_result.stdout == mcp_release
+          - mcp_entry.stat.isreg | default(false)
+          - not (mcp_entry.stat.islnk | default(true))
+          - mcp_entry.stat.checksum | default('') == mcp_provider_sha256
+
+    - name: Bind this check to the running writer process
+      ansible.builtin.command:
+        argv: "{{ mcp_writer_fingerprint }}"
+      register: mcp_writer_before
+      changed_when: false
+
+    - name: Require a nonzero writer PID and start time
+      ansible.builtin.assert:
+        that:
+          - mcp_writer_before.stdout is search('(?m)^MainPID=[1-9][0-9]*$')
+          - mcp_writer_before.stdout is search('(?m)^ExecMainStartTimestampMonotonic=[1-9][0-9]*$')
+
+    - name: Require live read-only evidence storage from the actual writer
+      ansible.builtin.command:
+        argv: ["{{ mcp_release }}/venv/bin/python", -m, ocpp_csms.active_storage, --service, "{{ mcp_service }}",
+               --storage-root, "{{ mcp_storage_root }}"]
+      register: mcp_active
+      changed_when: false
+
+    - name: Require an authoritative active schema directory
+      ansible.builtin.assert:
+        that:
+          - (mcp_active.stdout | from_json).active is string
+
+    - name: Verify writer release, owner and stored evidence using the installed read-only probe
+      ansible.builtin.command:
+        argv: ["{{ mcp_release }}/venv/bin/python", -m, ocpp_csms.mcp_manifest, probe, --service, "{{ mcp_service }}",
+               --executable, "{{ mcp_executable }}", --data-dir, "{{ (mcp_active.stdout | from_json).active }}", --mode, read]
+      changed_when: false
+
+    - name: Render the exact read-only manifest
+      ansible.builtin.command:
+        argv: ["{{ mcp_release }}/venv/bin/python", -m, ocpp_csms.mcp_manifest, render, --executable, "{{ mcp_executable }}",
+               --revision, "{{ mcp_revision }}", --data-dir, "{{ (mcp_active.stdout | from_json).active }}", --mode, read]
+      register: mcp_candidate
+      changed_when: false
+
+    - name: Check that provider declaration has exactly the fixed read shape
+      ansible.builtin.assert:
+        that:
+          - actual == expected
+      vars:
+        actual: "{{ mcp_candidate.stdout | from_json }}"
+        expected:
+          source_id: ocpp
+          revision: "{{ mcp_revision }}"
+          executable: "{{ mcp_executable }}"
+          argv: ["{{ mcp_executable }}", --data-dir, "{{ (mcp_active.stdout | from_json).active }}"]
+
+    - name: Inspect registry and exact root-owned destination files without following links
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+        get_checksum: false
+      loop: ["{{ mcp_registry }}", "{{ mcp_manifest }}", "{{ mcp_policy }}"]
+      register: mcp_paths
+
+    - name: Reject unsafe registry or existing files
+      ansible.builtin.assert:
+        that:
+          - safe_dir.isdir | default(false)
+          - not (safe_dir.islnk | default(true))
+          - safe_dir.uid == 0
+          - not safe_dir.wgrp and not safe_dir.woth
+          - not item.exists or (item.isreg and not item.islnk and item.uid == 0
+            and not item.wgrp and not item.woth and item.nlink == 1 and item.size <= 8192)
+      vars:
+        safe_dir: "{{ mcp_paths.results[0].stat }}"
+      loop: ["{{ mcp_paths.results[1].stat }}", "{{ mcp_paths.results[2].stat }}"]
+
+    - name: Read existing registration and policy if present
+      ansible.builtin.slurp:
+        src: "{{ item.item }}"
+      when: item.stat.exists
+      loop: "{{ mcp_paths.results[1:] }}"
+      register: mcp_previous
+      no_log: true
+
+    - name: Do not replace a conflicting manifest or execute policy
+      ansible.builtin.assert:
+        that:
+          - not mcp_paths.results[1].stat.exists
+            or (mcp_previous.results[0].content | b64decode | from_json) == (mcp_candidate.stdout | from_json)
+          - not mcp_paths.results[2].stat.exists
+            or (mcp_previous.results[1].content | b64decode | from_json) in [mcp_read_policy, mcp_disabled_policy]
+      no_log: true
+
+    - name: Verify the same writer is still running before any registration
+      ansible.builtin.command:
+        argv: "{{ mcp_writer_fingerprint }}"
+      register: mcp_writer_after
+      changed_when: false
+      failed_when: mcp_writer_after.rc != 0 or mcp_writer_after.stdout != mcp_writer_before.stdout
+
+    - name: Publish exactly the read-only registration without touching the writer
+      when: mcp_apply
+      block:
+        - name: Publish missing ocpp registration only
+          become: true
+          ansible.builtin.copy:
+            content: "{{ mcp_candidate.stdout }}\n"
+            dest: "{{ mcp_manifest }}"
+            owner: root
+            group: root
+            mode: "0644"
+            force: false
+            unsafe_writes: false
+          register: mcp_published
+          when: not mcp_paths.results[1].stat.exists
+
+        - name: Verify manifest convergence before saving durable policy
+          ansible.builtin.slurp:
+            src: "{{ mcp_manifest }}"
+          register: mcp_verified
+          no_log: true
+
+        - name: Require exact read-only manifest after registration
+          ansible.builtin.assert:
+            that: (mcp_verified.content | b64decode | from_json) == (mcp_candidate.stdout | from_json)
+          no_log: true
+
+        - name: Verify that the writer did not restart during registration
+          ansible.builtin.command:
+            argv: "{{ mcp_writer_fingerprint }}"
+          register: mcp_writer_verified
+          changed_when: false
+          failed_when: mcp_writer_verified.rc != 0 or mcp_writer_verified.stdout != mcp_writer_before.stdout
+
+        - name: Persist read-only registration across normal deployments
+          become: true
+          ansible.builtin.copy:
+            content: "{{ mcp_read_policy | to_json }}\n"
+            dest: "{{ mcp_policy }}"
+            owner: root
+            group: root
+            mode: "0644"
+            unsafe_writes: false
+          when: not mcp_paths.results[2].stat.exists
+            or (mcp_previous.results[1].content | b64decode | from_json) == mcp_disabled_policy
+
+      rescue:
+        - name: Revert only a manifest this invocation actually created
+          become: true
+          ansible.builtin.file:
+            path: "{{ mcp_manifest }}"
+            state: absent
+          when: mcp_published.changed | default(false)
+
+        - name: Stop after unsuccessful read-only registration
+          ansible.builtin.fail:
+            msg: Read-only registration did not converge; no service actions were attempted.

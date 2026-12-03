@@ -53,6 +53,34 @@ if ! command -v ansible-playbook >/dev/null 2>&1; then
     exit 1
 fi
 
+# Standalone provider registration: share the canonical owner lock, but never
+# enter the install/cutover or package/exposure paths.
+if [ "${1:-}" = "--mcp-read-only" ]; then
+    shift
+    if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+        echo "Usage: ./deploy.sh --mcp-read-only NODE ACTIVE_REVISION PROVIDER_SHA256 [--apply]" >&2
+        exit 2
+    fi
+    node=$1; revision=$2; digest=$3
+    case "$node" in
+        ''|[-]*|*[!a-z0-9-]*) echo "Invalid target node" >&2; exit 2 ;;
+    esac
+    case "$revision$digest" in
+        *[!a-f0-9]*) echo "Invalid revision or provider digest" >&2; exit 2 ;;
+    esac
+    [ "${#revision}" -eq 40 ] && [ "${#digest}" -eq 64 ] || {
+        echo "Expected full revision and SHA-256" >&2; exit 2;
+    }
+    apply=false
+    case "${4:-}" in
+        '') [ "$#" -eq 3 ] || exit 2 ;;
+        --apply) apply=true ;;
+        *) echo "Unsupported registration mode" >&2; exit 2 ;;
+    esac
+    exec ansible-playbook "$ROOT/ansible/playbooks/mcp-read-registration.yml" -i localhost, -c local \
+        -e "{\"mcp_node\":\"$node\",\"mcp_revision\":\"$revision\",\"mcp_provider_sha256\":\"$digest\",\"mcp_apply\":$apply}"
+fi
+
 playbook="$ROOT/ansible/playbooks/install.yml"
 expose=""
 email=""
