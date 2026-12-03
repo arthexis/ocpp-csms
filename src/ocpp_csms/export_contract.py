@@ -25,17 +25,21 @@ SCHEMA = "ocpp-csms/export/v1"
 
 
 def _event_rows(connection: sqlite3.Connection, *, after: int, limit: int) -> tuple[list[sqlite3.Row], bool]:
+    # The optional side table is populated only at capture time. Reading an
+    # older database or replaying older events keeps their exported bytes stable.
+    has_diagnostic_evidence = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='diagnostic_notification_evidence'"
+    ).fetchone() is not None
+    diagnostic_column = (", d.status AS diagnostic_status" if has_diagnostic_evidence else "")
+    diagnostic_join = (" LEFT JOIN diagnostic_notification_evidence d ON d.event_id=e.id"
+                       if has_diagnostic_evidence else "")
     rows = connection.execute(
-            """
-            SELECT id, received_at AS occurred_at, charger_id, 'ocpp' AS kind,
-                   action, direction, transaction_id, id_tag, payload_json AS payload
-            FROM events
-            WHERE id > ?
-            ORDER BY id ASC
-            LIMIT ?
-            """,
-            (after, limit + 1),
-        ).fetchall()
+        """SELECT e.id, e.received_at AS occurred_at, e.charger_id, 'ocpp' AS kind,
+                  e.action, e.direction, e.transaction_id, e.id_tag, e.payload_json AS payload"""
+        + diagnostic_column + " FROM events e" + diagnostic_join
+        + " WHERE e.id > ? ORDER BY e.id ASC LIMIT ?",
+        (after, limit + 1),
+    ).fetchall()
     return rows[:limit], len(rows) > limit
 
 

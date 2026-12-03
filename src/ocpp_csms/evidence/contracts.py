@@ -68,6 +68,11 @@ def event_record(row: sqlite3.Row) -> dict[str, object]:
         base["error_code"] = None if error in {None, "NoError"} else error
         base["info"] = payload.get("info")
         base["derived_status"] = ("EmergencyStop" if payload.get("status") == "Faulted" and error == "InternalError" and payload.get("info") == "EmergencyStop" else payload.get("status"))
+    elif (action == "DiagnosticsStatusNotification" and base.get("direction") == "in"
+          and "diagnostic_status" in row.keys()):
+        status = row["diagnostic_status"]
+        if status in ("Idle", "Uploading", "Uploaded", "UploadFailed"):
+            base["diagnostic_status"] = status
     elif action == "StartTransaction":
         base["kind"] = "transaction_started"
     elif action == "StopTransaction":
