@@ -44,3 +44,30 @@ Absent explicit flags, ordinary deployments preserve the root-owned /etc/ocpp-cs
 
 ## Missing replies and configuration readback
 The nine MCP operations handle suppressed OCPP CALLERROR / missing CALLRESULT explicitly: record a separate runtime event, return missing_ocpp_response, and do not fabricate an inbound result or retry. A valid ChangeConfiguration acknowledgement survives a missing readback. Loopback WebSocket fixture exercises remaining operations, positive and negative statuses, and CALLERROR. This fixture is not a claim of support in the standalone simulator release.
+
+## Standalone read-only registration (no cutover)
+
+The local installation owner can plan the registration using
+`./deploy.sh --mcp-read-only NODE ACTIVE_REVISION PROVIDER_SHA256`. Use the
+canonical node name and the complete active revision from the reviewed
+deployment receipt. Supply the SHA-256 of the provider entry point from
+independently verified release evidence, not a hash accepted solely from
+the target being checked. By default the command only checks prerequisites;
+`--apply` explicitly enables the fixed read-only registration. The existing
+CSMS deploy lock also covers this path.
+
+The command does not stage or install an application, reload or restart a
+service, change socket access, or send charger traffic. It requires a safe root-owned registry or registry parent, a matching live writer and immutable
+release, the same installation owner, readable stored evidence, and either
+an absent or exact read-only manifest. It refuses to replace a different
+manifest or any existing execute policy. It creates the standard registry directory only if absent, then publishes only `ocpp.json`,
+checks the same writer PID/start time, then records the read-only policy so
+ordinary deployments preserve it. A second application with the same
+verified state does not rewrite the registration or policy.
+
+Central Watchtower route admission remains separate. In particular, ABB
+still requires its independently approved read-only relay and operator
+configuration. Do not use this path to convert an existing execute
+registration or to repair unexpectedly mutable release files. Preserve the
+original provider and policy state before any rollout; reversal of a fresh
+registration changes only those two root-owned files, not the writer.
