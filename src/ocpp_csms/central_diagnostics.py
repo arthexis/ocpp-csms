@@ -115,6 +115,15 @@ def prepare(data_dir, charger):
               "created_at":datetime.now(timezone.utc).isoformat(),"result":"reservation_unconfirmed",
               "suggested_file":None}
     save(data_dir,record)
+    return reserve(data_dir, record, config)
+
+
+def reserve(data_dir, record, config):
+    """Reserve using an already durable request identity; no charger dispatch."""
+    source, _, origin = config
+    rid, charger = record["id"], record["charger"]
+    if record["source_id"] != source or record["origin"] != origin:
+        raise Unavailable("Reports identity changed")
     payload = {"source_id":source,"cp":charger,"request_id":rid}
     # Same ID on transport retry; never replay an OCPP command.
     for attempt in range(2):

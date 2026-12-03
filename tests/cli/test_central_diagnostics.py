@@ -146,3 +146,75 @@ def test_reports_helper_uses_existing_identity_without_source_token(monkeypatch)
     monkeypatch.setattr(central.os,"access",lambda *a:True)
     assert central.settings()==("site-a",None,ORIGIN)
     assert calls[1][0]==["/usr/local/bin/ocpp-reports","diagnose","capability"]
+
+
+def test_controller_submit_exact_id_and_replay(tmp_path,simulated,monkeypatch,capsys):
+    import json
+    calls=[]
+    def send(data_dir,payload,**kwargs):
+        calls.append(payload)
+        return {"file_name":ORIGIN+PATH}
+    monkeypatch.setattr(cli,"maintenance_control",send)
+    parser,_=build_parser()
+    rid="c"*32
+    argv=["--data-dir",str(tmp_path),"diagnose","submit","--cp","CP1",
+          "--source-id","site-a","--request-id",rid,"--limit","20"]
+    for _ in range(2):
+        assert cli.run_https_diagnostics(parser.parse_args(argv))==0
+        receipt=json.loads(capsys.readouterr().out)
+        assert receipt=={"schema":"ocpp-csms/diagnostic-submit/v1","request_id":rid,
+                         "source_id":"site-a","charger_id":"CP1","state":"accepted"}
+    assert simulated["id"]==rid and len(calls)==1
+    assert CAP not in (central.records(tmp_path)/(rid+".json")).read_text()
+    assert cli.run_https_diagnostics(parser.parse_args(argv[:-1]+["21"]))==1
+    assert len(calls)==1
+
+
+def test_controller_submit_uncertain_never_replayed(tmp_path,simulated):
+    from ocpp_csms.controller_diagnostics import submit
+    calls=[]
+    def fail(*args,**kwargs):
+        calls.append(1)
+        raise TimeoutError(CAP)
+    rid="d"*32
+    for _ in range(2):
+        result=submit(tmp_path,"site-a","CP1",rid,20,fail)
+        assert result["state"]=="uncertain" and CAP not in str(result)
+    assert len(calls)==1
+    with pytest.raises(ValueError):
+        submit(tmp_path,"wrong","CP1",rid,20,fail)
+
+
+def test_controller_submit_atomic_claim_concurrent(tmp_path,simulated):
+    import threading
+    from ocpp_csms.controller_diagnostics import submit
+    entered=threading.Event()
+    release=threading.Event()
+    outcomes=[]
+    calls=[]
+    def send(*args,**kwargs):
+        calls.append(1)
+        entered.set()
+        assert release.wait(5)
+        return {}
+    rid="e"*32
+    worker=threading.Thread(target=lambda:outcomes.append(submit(tmp_path,"site-a","CP1",rid,20,send)))
+    worker.start()
+    try:
+        assert entered.wait(5)
+        assert submit(tmp_path,"site-a","CP1",rid,20,send)["state"]=="uncertain"
+    finally:
+        release.set()
+        worker.join(5)
+    assert outcomes[0]["state"]=="accepted" and len(calls)==1
+
+
+def test_controller_submit_reservation_failure_is_rejected(tmp_path,simulated,monkeypatch):
+    from ocpp_csms.controller_diagnostics import submit
+    def unavailable(*args,**kwargs):
+        raise central.Unavailable("private")
+    monkeypatch.setattr(central,"exchange",unavailable)
+    def no_send(*args,**kwargs):
+        pytest.fail("must not dispatch")
+    for _ in range(2):
+        assert submit(tmp_path,"site-a","CP1","f"*32,20,no_send)["state"]=="rejected"
