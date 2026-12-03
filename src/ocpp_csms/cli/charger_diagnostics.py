@@ -44,6 +44,10 @@ def add_diagnostics_command(subcommands):
     submit.add_argument("--source-id", required=True)
     submit.add_argument("--request-id", required=True)
     submit.add_argument("--limit", type=int, default=20)
+    receipt = ops.add_parser("receipt", help="Read exact identified diagnostic receipt (JSON)")
+    receipt.add_argument("--cp", dest="charger", required=True)
+    receipt.add_argument("--source-id", required=True)
+    receipt.add_argument("--request-id", required=True)
     for name in ("status", "list", "show"):
         op = ops.add_parser(name, help="Inspect locally received diagnostic uploads")
         op.add_argument("--cp", dest="charger", help="Filter by charge point ID")
@@ -65,6 +69,15 @@ def run_https_diagnostics(args):
             print("Invalid or unavailable diagnostic submission.", flush=True)
             return 1
         print(json.dumps(receipt, sort_keys=True), flush=True)
+        return 0
+    if op == "receipt":
+        from ocpp_csms.controller_diagnostics import receipt
+        try:
+            evidence = receipt(args.data_dir, args.source_id, args.charger, args.request_id)
+        except (ValueError, OSError):
+            print("Diagnostic receipt unavailable.", flush=True)
+            return 1
+        print(json.dumps(evidence, sort_keys=True), flush=True)
         return 0
     central = getattr(args,"destination","local") == "collector"
     backend = central_diagnostics if central else diagnostic_upload

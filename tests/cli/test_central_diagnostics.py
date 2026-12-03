@@ -218,3 +218,54 @@ def test_controller_submit_reservation_failure_is_rejected(tmp_path,simulated,mo
         pytest.fail("must not dispatch")
     for _ in range(2):
         assert submit(tmp_path,"site-a","CP1","f"*32,20,no_send)["state"]=="rejected"
+
+
+def test_controller_receipt_exact_identity_and_only_collector_evidence(tmp_path,simulated,monkeypatch,capsys):
+    import json
+    from ocpp_csms.controller_diagnostics import submit, receipt
+    rid="1"*32
+    calls=[]
+    def send(*args,**kwargs):
+        calls.append(1)
+        raise TimeoutError("private")
+    assert submit(tmp_path,"site-a","CP1",rid,20,send)["state"]=="uncertain"
+    monkeypatch.setattr(central,"_notifications",lambda *a:pytest.fail("no temporal inference"))
+    pending=receipt(tmp_path,"site-a","CP1",rid)
+    assert pending["submission_state"]=="uncertain"
+    assert pending["collector_state"]=="pending" and pending["sha256"] is None
+    simulated["state"]="received"
+    parser,_=build_parser()
+    argv=["--data-dir",str(tmp_path),"diagnose","receipt","--cp","CP1",
+          "--source-id","site-a","--request-id",rid]
+    assert cli.run_https_diagnostics(parser.parse_args(argv))==0
+    evidence=json.loads(capsys.readouterr().out)
+    assert evidence=={"schema":"ocpp-csms/diagnostic-receipt/v1","request_id":rid,
+                      "source_id":"site-a","charger_id":"CP1","submission_state":"uncertain",
+                      "collector_state":"received","sha256":"b"*64,"bytes":35}
+    assert len(calls)==1
+    for source,cp,request in (("other","CP1",rid),("site-a","CP2",rid),("site-a","CP1","2"*32)):
+        with pytest.raises((ValueError,OSError)):
+            receipt(tmp_path,source,cp,request)
+    original=central.exchange
+    for wrong in ({"request_id":"2"*32},{"cp":"CP2"},{"sha256":"invalid"},{"bytes":True}):
+        def invalid(*args,**kwargs):
+            return {**original(*args,**kwargs),**wrong}
+        monkeypatch.setattr(central,"exchange",invalid)
+        result=receipt(tmp_path,"site-a","CP1",rid)
+        assert result["collector_state"]=="unavailable" and result["sha256"] is None
+    def unavailable(*args,**kwargs):
+        raise central.Unavailable("private-token")
+    monkeypatch.setattr(central,"exchange",unavailable)
+    result=receipt(tmp_path,"site-a","CP1",rid)
+    assert result["collector_state"]=="unavailable" and "private" not in str(result)
+
+
+@pytest.mark.parametrize("state",["expired","revoked"])
+def test_controller_receipt_terminal_without_original(tmp_path,simulated,state):
+    from ocpp_csms.controller_diagnostics import submit, receipt
+    rid="3"*32
+    submit(tmp_path,"site-a","CP1",rid,20,lambda *a,**k:{})
+    simulated["state"]=state
+    result=receipt(tmp_path,"site-a","CP1",rid)
+    assert result["collector_state"]==state
+    assert result["sha256"] is None and result["bytes"] is None

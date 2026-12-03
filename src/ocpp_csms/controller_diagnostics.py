@@ -104,3 +104,44 @@ def submit(data_dir, source_id, charger, request_id, limit, dispatch):
         record["result"] = "acknowledged"
         _save(data_dir, record, "accepted")
     return _receipt(record)
+
+
+def receipt(data_dir, source_id, charger, request_id):
+    """Read exact local submission and authenticated Collector evidence once."""
+    if (not isinstance(source_id, str) or not SOURCE.fullmatch(source_id)
+            or not isinstance(charger, str) or not CP.fullmatch(charger)
+            or not isinstance(request_id, str) or not central.ID.fullmatch(request_id)):
+        raise ValueError("Invalid diagnostic receipt identity")
+    config = central.settings()
+    source, _, origin = config
+    if source != source_id:
+        raise ValueError("Selected Reports source does not match this node")
+    record = central.read(data_dir, request_id)
+    if (record.get("id") != request_id or record.get("source_id") != source
+            or record.get("charger") != charger or record.get("origin") != origin
+            or record.get("destination") != "collector"
+            or record.get("controller_state") not in ("accepted", "rejected", "uncertain")):
+        raise ValueError("Diagnostic receipt unavailable")
+    result = {"schema": "ocpp-csms/diagnostic-receipt/v1",
+              "request_id": request_id, "source_id": source, "charger_id": charger,
+              "submission_state": record["controller_state"],
+              "collector_state": "unavailable", "sha256": None, "bytes": None}
+    try:
+        value = central.exchange(config, "GET", "/api/diagnostics/requests/" + request_id)
+        state = value.get("state")
+        if (value.get("schema") != "ocpp-reports/diagnostic-status/v1"
+                or value.get("source_id") != source or value.get("cp") != charger
+                or value.get("request_id") != request_id
+                or state not in ("pending", "received", "revoked", "expired")):
+            raise ValueError("Invalid Collector evidence")
+        if state == "received":
+            digest, size = value.get("sha256"), value.get("bytes")
+            if (not isinstance(digest, str) or not central.SHA.fullmatch(digest)
+                    or type(size) is not int or not 0 < size <= central.MAXIMUM):
+                raise ValueError("Invalid Collector receipt")
+            result.update(sha256=digest, bytes=size)
+        result["collector_state"] = state
+    except (ValueError, OSError):
+        # No local timeout or OCPP notification is promoted to Collector evidence.
+        pass
+    return result
