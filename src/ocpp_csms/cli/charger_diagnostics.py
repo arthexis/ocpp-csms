@@ -39,6 +39,15 @@ def add_diagnostics_command(subcommands):
     request.add_argument("--destination", choices=("local","collector"), default="local", help="Explicit diagnostic upload destination")
     request.add_argument("--follow", action="store_true", help="Follow charger status and file receipt until completion or failure")
     request.add_argument("--json", action="store_true")
+    submit = ops.add_parser("submit", help="Submit one identified Collector diagnostic request (JSON receipt)")
+    submit.add_argument("--cp", dest="charger", required=True)
+    submit.add_argument("--source-id", required=True)
+    submit.add_argument("--request-id", required=True)
+    submit.add_argument("--limit", type=int, default=20)
+    receipt = ops.add_parser("receipt", help="Read exact identified diagnostic receipt (JSON)")
+    receipt.add_argument("--cp", dest="charger", required=True)
+    receipt.add_argument("--source-id", required=True)
+    receipt.add_argument("--request-id", required=True)
     for name in ("status", "list", "show"):
         op = ops.add_parser(name, help="Inspect locally received diagnostic uploads")
         op.add_argument("--cp", dest="charger", help="Filter by charge point ID")
@@ -51,6 +60,25 @@ def add_diagnostics_command(subcommands):
 
 def run_https_diagnostics(args):
     op = args.diagnostic_operation
+    if op == "submit":
+        from ocpp_csms.controller_diagnostics import submit
+        try:
+            receipt = submit(args.data_dir, args.source_id, args.charger, args.request_id,
+                             args.limit, maintenance_control)
+        except (ValueError, OSError):
+            print("Invalid or unavailable diagnostic submission.", flush=True)
+            return 1
+        print(json.dumps(receipt, sort_keys=True), flush=True)
+        return 0
+    if op == "receipt":
+        from ocpp_csms.controller_diagnostics import receipt
+        try:
+            evidence = receipt(args.data_dir, args.source_id, args.charger, args.request_id)
+        except (ValueError, OSError):
+            print("Diagnostic receipt unavailable.", flush=True)
+            return 1
+        print(json.dumps(evidence, sort_keys=True), flush=True)
+        return 0
     central = getattr(args,"destination","local") == "collector"
     backend = central_diagnostics if central else diagnostic_upload
     if op == "request":
