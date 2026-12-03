@@ -64,6 +64,12 @@ class EventStore:
                 FOREIGN KEY(event_id) REFERENCES events(id)
             )""")
             connection.execute("CREATE INDEX IF NOT EXISTS idx_discovery_event_session ON discovery_event_sessions(session_id)")
+            # Capture-time marker: old immutable event exports must never be
+            # silently enriched on replay after an upgrade.
+            connection.execute("""CREATE TABLE IF NOT EXISTS diagnostic_notification_evidence (
+                event_id INTEGER PRIMARY KEY, status TEXT NOT NULL,
+                FOREIGN KEY(event_id) REFERENCES events(id)
+            )""")
 
     def record_session(self, session_id: str, charger_id: str, remote_ip: str, remote_port: int) -> None:
         with closing(self._connect()) as connection, connection:
@@ -112,7 +118,14 @@ class EventStore:
                     json.dumps(payload, sort_keys=True, ensure_ascii=False),
                 ),
             )
-            self._link_event(connection, int(cursor.lastrowid), session_id)
+            event_id = int(cursor.lastrowid)
+            self._link_event(connection, event_id, session_id)
+            if action == "DiagnosticsStatusNotification" and direction == "in":
+                status = payload.get("status")
+                if isinstance(status, str) and status in ("Idle", "Uploading", "Uploaded", "UploadFailed"):
+                    connection.execute(
+                        "INSERT INTO diagnostic_notification_evidence VALUES (?, ?)",
+                        (event_id, status))
 
     def commit_start(self, charger_id: str, payload: dict[str, Any], *, session_id: str | None = None) -> int:
         """Commit exact retry identity and every received StartTransaction atomically."""

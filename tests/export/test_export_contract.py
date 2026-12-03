@@ -462,3 +462,33 @@ def test_meter_telemetry_rejects_invalid_units_nonfinite_and_malformed_values(tm
         ],
         "temperature_c": -5.0,
     }
+
+
+def test_diagnostic_notification_export_is_allowlisted_and_replay_stable(tmp_path):
+    import sqlite3
+    from ocpp_csms.schema import DATABASE_FILENAME
+
+    store = EventStore(tmp_path)
+    # Simulate an event written by a previous release, before the side table.
+    with sqlite3.connect(tmp_path / DATABASE_FILENAME) as db:
+        db.execute("DROP TABLE diagnostic_notification_evidence")
+        db.execute("""INSERT INTO events(received_at,charger_id,action,direction,payload_json)
+                    VALUES(?,?,?,?,?)""", ("2026-10-07T12:00:00Z", "charger-a",
+                    "DiagnosticsStatusNotification", "in", '{"status":"Uploaded"}'))
+    legacy = export_contract(tmp_path, after=0, limit=10)["data"]["events"]
+    assert "diagnostic_status" not in legacy[0]
+    store = EventStore(tmp_path)
+    store.record_ocpp("charger-a", "GetDiagnostics",
+                      {"location": "https://example.test/private-capability"}, direction="out")
+    for status in ("Idle", "Uploading", "Uploaded", "UploadFailed", "private-capability"):
+        store.record_ocpp("charger-a", "DiagnosticsStatusNotification",
+                          {"status": status, "private": "never-export"}, direction="in")
+    store.record_ocpp("charger-a", "DiagnosticsStatusNotification",
+                      {"status": "Uploaded"}, direction="out")
+    events = export_contract(tmp_path, after=0, limit=20)["data"]["events"]
+    assert events[:1] == legacy
+    assert [item.get("diagnostic_status") for item in events] == [
+        None, None, "Idle", "Uploading", "Uploaded", "UploadFailed", None, None]
+    assert "private-capability" not in json.dumps(events)
+    assert "never-export" not in json.dumps(events)
+    assert export_contract(tmp_path, after=0, limit=20)["data"]["events"] == events
