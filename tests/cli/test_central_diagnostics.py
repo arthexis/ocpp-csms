@@ -269,3 +269,28 @@ def test_controller_receipt_terminal_without_original(tmp_path,simulated,state):
     result=receipt(tmp_path,"site-a","CP1",rid)
     assert result["collector_state"]==state
     assert result["sha256"] is None and result["bytes"] is None
+
+
+def test_native_lab_flag_requires_exact_target_before_helper(monkeypatch,tmp_path):
+    parser,_=build_parser()
+    monkeypatch.setattr(central,"helper",lambda *_:pytest.fail("no helper on denied scope"))
+    for op in ("submit","receipt"):
+        args=parser.parse_args(["--data-dir",str(tmp_path),"diagnose",op,"--cp","SIM-DIAG-001",
+                                "--source-id","diagnostic-lab","--request-id","a"*32,"--lab"])
+        assert cli.run_https_diagnostics(args)==1
+
+
+def test_native_lab_helper_no_sudo_or_production_fallback(monkeypatch):
+    import json
+    calls=[]
+    def run(argv,**kwargs):
+        calls.append((argv,json.loads(kwargs["input"])))
+        return SimpleNamespace(returncode=0,stdout=json.dumps({"source_id":"diagnostic-lab","origin":"https://127.0.0.1:49153"}))
+    monkeypatch.setattr(central.subprocess,"run",run)
+    monkeypatch.setattr(central.os,"access",lambda *a:pytest.fail("no production config access"))
+    token=central._LAB.set(True)
+    try:
+        assert central.settings()==("diagnostic-lab",None,"https://127.0.0.1:49153")
+    finally:
+        central._LAB.reset(token)
+    assert calls==[(["/usr/local/bin/ocpp-reports","diagnose","capability"],{"operation":"identity","lab":True})]
