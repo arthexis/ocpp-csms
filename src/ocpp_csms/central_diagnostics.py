@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import json
+import socket
+import stat
+from contextlib import contextmanager
+from contextvars import ContextVar
 import math
 import os
 import re
@@ -28,11 +32,38 @@ class Unavailable(ValueError):
 REPORTS_CLI = "/usr/local/bin/ocpp-reports"
 
 
+LAB_ROOT=Path("/var/lib/ocpp-controller/diagnostic-lab")
+LAB_DATA=LAB_ROOT/"csms"
+LAB_SOURCE="diagnostic-lab"
+LAB_CP="SIM-DIAG-001"
+_LAB=ContextVar("diagnostic_lab",default=False)
+
+
+@contextmanager
+def lab_scope(data_dir,source,cp):
+    if (socket.gethostname().split(".")[0]!="gway-001" or os.geteuid()==0
+            or Path(data_dir)!=LAB_DATA or source!=LAB_SOURCE or cp!=LAB_CP):
+        raise Unavailable("Diagnostic lab scope unavailable")
+    for directory in (LAB_ROOT.parent,LAB_ROOT,LAB_DATA):
+        info=directory.lstat()
+        expected=os.geteuid() if directory==LAB_DATA else 0
+        mask=0o077 if directory==LAB_DATA else 0o022
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid!=expected or info.st_mode&mask:
+            raise Unavailable("Diagnostic lab directory unavailable")
+    token=_LAB.set(True)
+    try:
+        yield
+    finally:
+        _LAB.reset(token)
+
+
 def helper(message):
     # Keep the long-lived source token within Reports. Where the operator
     # lacks direct config access, use only its existing sudo authorization.
     argv = [REPORTS_CLI,"diagnose","capability"]
-    if not os.access(CONFIG,os.R_OK):
+    if _LAB.get():
+        message={**message,"lab":True}
+    elif not os.access(CONFIG,os.R_OK):
         argv = ["/usr/bin/sudo","-n","-u","ocpp-reports","--"]+argv
     try:
         result = subprocess.run(argv,input=json.dumps(message),text=True,

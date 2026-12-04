@@ -1,7 +1,9 @@
 """Request charger-side OCPP diagnostics and inspect stored evidence."""
 from __future__ import annotations
 
+import argparse
 import json
+from contextlib import nullcontext
 import subprocess
 import threading
 import time
@@ -42,11 +44,13 @@ def add_diagnostics_command(subcommands):
     submit = ops.add_parser("submit", help="Submit one identified Collector diagnostic request (JSON receipt)")
     submit.add_argument("--cp", dest="charger", required=True)
     submit.add_argument("--source-id", required=True)
+    submit.add_argument("--lab", action="store_true", help=argparse.SUPPRESS)
     submit.add_argument("--request-id", required=True)
     submit.add_argument("--limit", type=int, default=20)
     receipt = ops.add_parser("receipt", help="Read exact identified diagnostic receipt (JSON)")
     receipt.add_argument("--cp", dest="charger", required=True)
     receipt.add_argument("--source-id", required=True)
+    receipt.add_argument("--lab", action="store_true", help=argparse.SUPPRESS)
     receipt.add_argument("--request-id", required=True)
     for name in ("status", "list", "show"):
         op = ops.add_parser(name, help="Inspect locally received diagnostic uploads")
@@ -63,8 +67,9 @@ def run_https_diagnostics(args):
     if op == "submit":
         from ocpp_csms.controller_diagnostics import submit
         try:
-            receipt = submit(args.data_dir, args.source_id, args.charger, args.request_id,
-                             args.limit, maintenance_control)
+            with central_diagnostics.lab_scope(args.data_dir,args.source_id,args.charger) if getattr(args,"lab",False) else nullcontext():
+                receipt = submit(args.data_dir, args.source_id, args.charger, args.request_id,
+                                 args.limit, maintenance_control)
         except (ValueError, OSError):
             print("Invalid or unavailable diagnostic submission.", flush=True)
             return 1
@@ -73,7 +78,8 @@ def run_https_diagnostics(args):
     if op == "receipt":
         from ocpp_csms.controller_diagnostics import receipt
         try:
-            evidence = receipt(args.data_dir, args.source_id, args.charger, args.request_id)
+            with central_diagnostics.lab_scope(args.data_dir,args.source_id,args.charger) if getattr(args,"lab",False) else nullcontext():
+                evidence = receipt(args.data_dir, args.source_id, args.charger, args.request_id)
         except (ValueError, OSError):
             print("Diagnostic receipt unavailable.", flush=True)
             return 1
