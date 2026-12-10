@@ -26,6 +26,7 @@ The installed operator surface is:
 ```text
 ocpp-discover status [--json]
 ocpp-discover diagnostics [--json]
+ocpp-discover dhcp-observe --interface IFACE [--seconds 15]
 ocpp-discover run ...
 ocpp-discover cleanup --state-dir /run/ocpp-discover
 ocpp-discover service ...
@@ -141,6 +142,16 @@ A successful candidate must be proven by fresh CSMS connection and fresh inbound
 ```
 
 Temporary state is rolled back on failure. TLS/WSS traffic is opaque and is refused rather than guessed.
+
+### Passive DHCP first-contact observation
+
+Run `sudo ocpp-discover dhcp-observe --interface eth0 --seconds 15` on the
+configured charger-facing link. It samples at most 256 DHCPv4 packets for up
+to 30 seconds and reports counts, not packet contents or client addresses.
+`repeated_requests_without_reply` means two or more matching client attempts
+had no matching reply in this sample. A reply is not proof of an assigned
+lease, and a quiet sample is not proof of static addressing. The diagnostic
+does not run a server, claim addresses, or change Discover routing.
 
 ### Passive TLS endpoint observation
 
