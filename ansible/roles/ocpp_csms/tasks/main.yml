@@ -7,6 +7,10 @@
       - ansible_facts.os_family == 'Debian'
       - ansible_facts.architecture in ['aarch64', 'arm64', 'x86_64', 'amd64']
       - ocpp_csms_host | length > 0
+      - >-
+        (ocpp_csms_wired_interface | default('')) == '' or
+        (ocpp_csms_wired_interface is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$')
+         and ocpp_csms_host in ['0.0.0.0', '::'])
       - ocpp_csms_port | int >= 1
       - ocpp_csms_port | int <= 65535
     fail_msg: >-

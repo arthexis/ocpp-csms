@@ -6,12 +6,14 @@ import logging
 import os
 import sqlite3
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 import websockets
 from websockets.server import WebSocketServerProtocol
 
+from ocpp_csms import wired_listener
 from ocpp_csms.connector_query import physical_connector_ids
 from ocpp_csms.evidence.store import DATABASE_FILENAME
 from ocpp_csms.control import ControlServer, control_socket_path
@@ -180,8 +182,16 @@ class CSMSServer:
             remove_pid(self.events.data_dir)
 
     async def _serve_listeners(self, socket_path, auth) -> None:
+        interface = os.environ.get("OCPP_WIRED_INTERFACE")
+        serve = websockets.serve
+        if interface:
+            @asynccontextmanager
+            async def serve(*args, **kwargs):
+                async with await wired_listener.serve(*args, interface=interface, **kwargs):
+                    yield
+
         async with ControlServer(self, socket_path):
-                async with websockets.serve(
+                async with serve(
                     self.accept,
                     self.host,
                     self.port,
@@ -198,6 +208,7 @@ class CSMSServer:
                         await tls.start(
                             self.accept,
                             host=self.host,
+                            **({"interface": interface} if interface else {}),
                             ws_port=self.port,
                             subprotocol=OCPP_16_SUBPROTOCOL,
                             process_request=lambda path, headers: basic_upgrade_check(auth, path, headers, secure=True, config_path=auth_path()),
