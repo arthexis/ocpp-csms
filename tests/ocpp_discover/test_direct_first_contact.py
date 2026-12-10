@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -47,6 +48,7 @@ def test_occupied_port_fails_before_any_rule(monkeypatch):
 def test_promotion_failure_cleans_direct_live_redirect(monkeypatch):
     result = SimpleNamespace(charger_id="CP1", receipt=make_receipt(captured_at="test"))
     monkeypatch.setattr(direct, "attempt", lambda **_: result)
+    monkeypatch.setattr(service.direct_alias, "prepare", lambda *a, **kw: nullcontext())
     def fail(*_):
         raise RuntimeError("persistence_failed")
     monkeypatch.setattr(handoff, "_promote_persistent_adaptation", fail)

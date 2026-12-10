@@ -5,13 +5,14 @@ from dataclasses import replace
 from functools import partial
 import json
 from pathlib import Path
+import subprocess
 import sys
 from unittest.mock import patch
 
 import websockets
 from websockets.exceptions import WebSocketException
 
-from ocpp_discover import direct_first_contact, handoff, provisional, service
+from ocpp_discover import direct_alias, direct_first_contact, discover, handoff, provisional, service
 
 
 async def peer(target, port, mode):
@@ -63,6 +64,8 @@ def prove(root, interface, target, charger, mode):
     state = root / "state"
     ruleset = root / "isolated.nft"
     assert not handoff.discovered_path(state).exists()
+    assert not direct_alias.claim_path(state).exists()
+    assert target not in discover.interface_addresses(interface)
     assert not provisional.redirect.table_exists()
     with patch.object(direct_first_contact.routed_http_runtime, "collect_kernel_observation", veth_observation), patch.object(
         handoff, "_promote_persistent_adaptation",
@@ -72,8 +75,8 @@ def prove(root, interface, target, charger, mode):
             try:
                 service._wait_then_discover(
                     data_dir=root / "csms", runtime_dir=root / "runtime", persistent_dir=state,
-                    interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=1,
-                    tcp_seconds=3, connect_timeout=3, direct_pair=(charger, target),
+                    interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=4,
+                    tcp_seconds=3, connect_timeout=3, direct_pair=(charger, "auto"),
                 )
             except RuntimeError as exc:
                 assert str(exc) == "provisional_redirect_unproven", exc
@@ -82,16 +85,24 @@ def prove(root, interface, target, charger, mode):
             assert not provisional.redirect.table_exists()
             assert not ruleset.exists()
             assert not handoff.discovered_path(state).exists()
+            assert target not in discover.interface_addresses(interface)
+            assert not direct_alias.claim_path(state).exists()
             return
         result = service._wait_then_discover(
             data_dir=root / "csms", runtime_dir=root / "runtime", persistent_dir=state,
-            interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=1,
-            tcp_seconds=3, connect_timeout=3, direct_pair=(charger, target),
+            interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=4,
+            tcp_seconds=3, connect_timeout=3, direct_pair=(charger, "auto"),
         )
         assert result["chargers"] == ["CI-DC01"], result
         receipt = handoff.load_discovered(state)
         assert (receipt.source_ip, receipt.destination_ips, receipt.destination_port) == (charger, [target], 8000)
         assert ruleset.exists() and provisional.redirect.table_exists()
+        assert target in discover.interface_addresses(interface)
+        # Replay restart reconciliation with the same configured link and
+        # durable receipt, but no kernel alias (kernel state lost at reboot).
+        subprocess.run(["ip", "address", "del", f"{target}/32", "dev", interface], check=True)
+        assert direct_alias.reconcile_claim(state, receipt, pair=(charger, "auto"), interface=interface)
+        assert target in discover.interface_addresses(interface)
 
 
 if __name__ == "__main__":

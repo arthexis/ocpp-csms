@@ -172,10 +172,15 @@ preserves its lease file.
 
 On a dedicated charger cable, set `ocpp_discover_direct_pair` to
 `[CHARGER_IPV4, PI_SIDE_TARGET_IPV4]` to consider any destination port for
-that exact pair. Pair the source with a known static charger address or a
-single-address DHCP pool. The target must already be assigned to the Pi's
-charger interface. This mode does not claim an unresolved target address
-or renumber an interface. Existing TCP/80 policy still applies. The probe
+that exact pair. Use `auto` for the target to select a single repeatedly
+requested, unanswered address from the declared peer; ambiguous observations
+leave the link unchanged. Pair the source with a known static charger address or a
+single-address DHCP pool. For an unassigned target in the same static charger subnet, Discover
+waits for repeated ARP from the configured charger, checks for duplicate
+ownership and temporarily adds a labeled /32 to the Pi's charger interface.
+It removes that alias if the attempt fails. With a proven receipt, restart
+reconciliation restores that exact alias on the same link after another
+duplicate check. It never renumbers the charger or the Pi's primary address. Existing TCP/80 policy still applies. The probe
 does not redirect a port in use by a local listener, and writes persistent
 state only after matching the fresh WebSocket and OCPP session. Without
 proof, the temporary rule is removed.

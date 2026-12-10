@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import ipaddress
 import json
 import logging
 import time
 from pathlib import Path
 
-from ocpp_discover import diagnosis, direct_first_contact, provisional, first_contact as discover, handoff, reconcile, routed_http_policy, routed_http_runtime
+from ocpp_discover import diagnosis, direct_alias, direct_first_contact, provisional, first_contact as discover, handoff, reconcile, routed_http_policy, routed_http_runtime
 from ocpp_csms.install_cutover import connection_markers, wait_for_reconnect
 
 _LAB_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in (
@@ -31,6 +32,7 @@ _DEFERRED_REASONS = frozenset({
     "direct_link_unavailable", "direct_link_is_uplink", "direct_target_not_assigned",
     "direct_no_unambiguous_tcp_attempt", "ambiguous_direct_tcp_destinations",
     "direct_destination_port_in_use", "direct_charger_already_connected", "direct_port_policy_disabled",
+    "direct_claim_no_repeated_arp", "direct_claim_ambiguous_arp", "direct_claim_conflict_or_probe_failed",
 })
 _MAX_PASSIVE_RETRY_SECONDS = 60.0
 
@@ -42,7 +44,7 @@ def _validate(data_dir: str | Path, chargers: tuple[str, ...], *, timeout: float
     return missing or handoff.wait_for_fresh_ocpp(data_dir, ocpp, timeout=timeout)
 
 
-def _wait_for_recovery(data_dir: str | Path, persistent_dir: str | Path, receipt: object, *, diagnosis_seconds: float, timeout: float) -> dict[str, object]:
+def _wait_for_recovery(data_dir: str | Path, persistent_dir: str | Path, receipt: object, *, diagnosis_seconds: float, timeout: float, allow_retarget: bool = True) -> dict[str, object]:
     chargers = reconcile.charger_ids(receipt)
     configuration = diagnosis.inspect_configuration(receipt)
     if not configuration.configured_matches:
@@ -61,19 +63,22 @@ def _wait_for_recovery(data_dir: str | Path, persistent_dir: str | Path, receipt
         candidate = diagnosis.observe_endpoint(receipt.interface, listen_port=receipt.listen_port, seconds=diagnosis_seconds)
         if candidate is None or diagnosis.adaptation_identity(candidate) == diagnosis.adaptation_identity(receipt):
             continue
+        if not allow_retarget:
+            _LOG.warning("Discover kept the configured direct pair; alternate endpoint observed")
+            continue
         _LOG.error("positive endpoint contradiction observed after %s activity; attempting safe reconciliation", evidence.kind)
         candidate = reconcile.reconcile(data_dir=data_dir, persistent_dir=persistent_dir, expected=receipt, candidate=candidate, timeout=timeout)
         return {"status": "reconciled", "chargers": list(reconcile.charger_ids(candidate))}
 
 
-def _observe_persistent(data_dir: str | Path, persistent_dir: str | Path, *, boot_timeout: float, diagnosis_seconds: float, validation_timeout: float) -> dict[str, object]:
+def _observe_persistent(data_dir: str | Path, persistent_dir: str | Path, *, boot_timeout: float, diagnosis_seconds: float, validation_timeout: float, allow_retarget: bool = True) -> dict[str, object]:
     receipt = handoff.load_discovered(persistent_dir)
     chargers = reconcile.charger_ids(receipt)
     missing = _validate(data_dir, chargers, timeout=boot_timeout)
     if not missing:
         return {"status": "persistent", "chargers": list(chargers)}
     _LOG.error("expected charger(s) not observed during startup window: %s; persistent adaptation unchanged; entering passive offline wait", ", ".join(missing))
-    return _wait_for_recovery(data_dir, persistent_dir, receipt, diagnosis_seconds=diagnosis_seconds, timeout=validation_timeout)
+    return _wait_for_recovery(data_dir, persistent_dir, receipt, diagnosis_seconds=diagnosis_seconds, timeout=validation_timeout, **({"allow_retarget": False} if not allow_retarget else {}))
 
 
 def _reject_known_lab_destination(receipt: object) -> None:
@@ -89,42 +94,47 @@ def _reject_known_lab_destination(receipt: object) -> None:
 
 def _wait_then_discover(*, data_dir: str | Path, runtime_dir: str | Path, persistent_dir: str | Path, interface: str, listen_port: int, grace_seconds: float, arp_seconds: float, tcp_seconds: float, connect_timeout: float, policy: routed_http_runtime.EffectiveRoutedHttpAuthorization | None = None, direct_pair: tuple[str, str] | None = None) -> dict[str, object]:
     """Wait silently for first charger evidence, prove it, and promote it to durable state."""
-    if direct_pair is not None:
-        result = direct_first_contact.attempt(
-            interface=interface, peer_ip=direct_pair[0], target_ip=direct_pair[1],
-            listen_port=listen_port, data_dir=data_dir, tcp_seconds=tcp_seconds,
-            connect_timeout=connect_timeout, routed_http_authorization=policy,
-        )
-    else:
-        evidence = diagnosis.wait_for_discovery_evidence(interface, routed_http_policy=policy)
-        result = discover.run_discovery(
-            data_dir=data_dir,
-            state_dir=runtime_dir,
-            interface=interface,
-            listen_port=listen_port,
-            grace_seconds=grace_seconds,
-            arp_seconds=arp_seconds,
-            tcp_seconds=tcp_seconds,
-            connect_timeout=connect_timeout,
-            initial_evidence=evidence.capture,
-            routed_http_policy=policy,
-        )
-    receipt = getattr(result, "receipt", None)
-    charger_id = getattr(result, "charger_id", None)
-    if receipt is None and charger_id and getattr(result, "status", None) == "already_connected":
-        # A direct CSMS connection is not proof of a redirect. The core returned
-        # before claiming an address or installing a rule; retry passively.
-        raise RuntimeError("already_connected_without_adaptation")
-    if receipt is None or charger_id is None:
-        raise RuntimeError("discovery_did_not_produce_proven_adaptation")
-    try:
-        _reject_known_lab_destination(receipt)
-        handoff._promote_persistent_adaptation(persistent_dir, receipt)
-    except BaseException:
+    claim_context = direct_alias.prepare(
+        persistent_dir, interface=interface, peer=direct_pair[0], target=direct_pair[1],
+        data_dir=data_dir, observation_seconds=arp_seconds, listen_port=listen_port,
+    ) if direct_pair is not None else nullcontext()
+    with claim_context as target_ip:
         if direct_pair is not None:
-            provisional.remove()
-        raise
-    return {"status": "discovered", "chargers": [charger_id], "result": result.to_json()}
+            result = direct_first_contact.attempt(
+                interface=interface, peer_ip=direct_pair[0], target_ip=target_ip,
+                listen_port=listen_port, data_dir=data_dir, tcp_seconds=tcp_seconds,
+                connect_timeout=connect_timeout, routed_http_authorization=policy,
+            )
+        else:
+            evidence = diagnosis.wait_for_discovery_evidence(interface, routed_http_policy=policy)
+            result = discover.run_discovery(
+                data_dir=data_dir,
+                state_dir=runtime_dir,
+                interface=interface,
+                listen_port=listen_port,
+                grace_seconds=grace_seconds,
+                arp_seconds=arp_seconds,
+                tcp_seconds=tcp_seconds,
+                connect_timeout=connect_timeout,
+                initial_evidence=evidence.capture,
+                routed_http_policy=policy,
+            )
+        receipt = getattr(result, "receipt", None)
+        charger_id = getattr(result, "charger_id", None)
+        if receipt is None and charger_id and getattr(result, "status", None) == "already_connected":
+            # A direct CSMS connection is not proof of a redirect. The core returned
+            # before claiming an address or installing a rule; retry passively.
+            raise RuntimeError("already_connected_without_adaptation")
+        if receipt is None or charger_id is None:
+            raise RuntimeError("discovery_did_not_produce_proven_adaptation")
+        try:
+            _reject_known_lab_destination(receipt)
+            handoff._promote_persistent_adaptation(persistent_dir, receipt)
+        except BaseException:
+            if direct_pair is not None:
+                provisional.remove()
+            raise
+        return {"status": "discovered", "chargers": [charger_id], "result": result.to_json()}
 
 
 def _configured_link_is_down(interface: str) -> bool:
@@ -154,8 +164,14 @@ def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNT
     # guards the configured physical interface at the redirect boundary.
     authorization = routed_http_runtime.authorize_routed_http(policy, interface)
 
-    if handoff.discovered_path(persistent_dir).exists():
-        outcome = _observe_persistent(data_dir, persistent_dir, boot_timeout=boot_timeout, diagnosis_seconds=wait_interval, validation_timeout=connect_timeout)
+    has_receipt = handoff.discovered_path(persistent_dir).exists()
+    if direct_alias.claim_path(persistent_dir).exists():
+        direct_alias.reconcile_claim(
+            persistent_dir, handoff.load_discovered(persistent_dir) if has_receipt else None,
+            pair=direct_pair, interface=interface,
+        )
+    if has_receipt:
+        outcome = _observe_persistent(data_dir, persistent_dir, boot_timeout=boot_timeout, diagnosis_seconds=wait_interval, validation_timeout=connect_timeout, **({"allow_retarget": False} if direct_pair is not None else {}))
     else:
         retry_seconds = max(1.0, wait_interval)
         while True:
@@ -194,7 +210,7 @@ def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNT
 
     while True:
         receipt = handoff.load_discovered(persistent_dir)
-        outcome = _wait_for_recovery(data_dir, persistent_dir, receipt, diagnosis_seconds=wait_interval, timeout=connect_timeout)
+        outcome = _wait_for_recovery(data_dir, persistent_dir, receipt, diagnosis_seconds=wait_interval, timeout=connect_timeout, **({"allow_retarget": False} if direct_pair is not None else {}))
         cycles += 1
         if max_cycles is not None and cycles >= max_cycles:
             return outcome

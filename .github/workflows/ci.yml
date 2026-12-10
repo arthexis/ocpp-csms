@@ -310,7 +310,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 -m pip install --user ansible-core
           sudo apt-get update
-          sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc
+          sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping
 
       - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
         shell: bash

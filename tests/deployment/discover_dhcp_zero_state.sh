@@ -115,9 +115,10 @@ if [[ -z "$(ip netns exec "$pi" ss -H -ltn sport = :9000)" ]]; then
 fi
 test ! -e "$tmp/state/discovered.json"
 for mode in non_ocpp ocpp; do
-  ip netns exec "$charger" "$python" "$fixture" peer 10.253.57.1 8000 "$mode" &
+  ip -n "$charger" neigh flush to 10.253.57.10 dev "$ch_link"
+  ip netns exec "$charger" "$python" "$fixture" peer 10.253.57.10 8000 "$mode" &
   peer_pid=$!
-  if ! timeout 25 ip netns exec "$pi" "$python" "$fixture" prove "$tmp" "$pi_link" 10.253.57.1 10.253.57.20 "$mode"; then
+  if ! timeout 25 ip netns exec "$pi" "$python" "$fixture" prove "$tmp" "$pi_link" 10.253.57.10 10.253.57.20 "$mode"; then
     cat "$tmp/csms.log"
     exit 1
   fi

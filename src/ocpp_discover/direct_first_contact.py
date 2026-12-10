@@ -12,7 +12,7 @@ from ocpp_discover import routed_http_runtime
 from ocpp_discover.capture import _bounded_tcpdump
 
 
-def _guard(interface: str, target: str, *, expected_ifindex: int | None = None) -> int:
+def _guard(interface: str, target: str, *, expected_ifindex: int | None = None, require_assigned: bool = True) -> int:
     if not discover._INTERFACE.fullmatch(interface) or interface.startswith("-") or interface in {"any", "lo"}:
         raise ValueError("invalid_direct_contact_interface")
     if (Path("/sys/class/net") / interface / "wireless").exists():
@@ -30,7 +30,7 @@ def _guard(interface: str, target: str, *, expected_ifindex: int | None = None) 
         if any(line.split()[:1] in (["default"], ["0.0.0.0/0"], ["::/0"])
                for line in routes.stdout.splitlines()):
             raise RuntimeError("direct_link_is_uplink")
-    if target not in discover.interface_addresses(interface):
+    if require_assigned and target not in discover.interface_addresses(interface):
         raise RuntimeError("direct_target_not_assigned")
     return link.ifindex
 
