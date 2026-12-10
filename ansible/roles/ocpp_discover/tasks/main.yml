@@ -13,8 +13,13 @@
       - ocpp_discover_direct_pair | length == 0 or ocpp_discover_direct_pair[1] is match('^(auto|[0-9]{1,3}(\.[0-9]{1,3}){3})$')
       - ocpp_discover_duplicate_recovery is sequence and ocpp_discover_duplicate_recovery is not string and ocpp_discover_duplicate_recovery is not mapping
       - ocpp_discover_duplicate_recovery | length in [0, 2]
-      - ocpp_discover_duplicate_recovery | length == 0 or (ocpp_discover_direct_pair | length == 2 and ocpp_discover_direct_pair[1] != 'auto' and not (ocpp_discover_dhcp_enabled | bool))
-      - (ocpp_discover_duplicate_recovery | select('match', '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$') | list | length) == (ocpp_discover_duplicate_recovery | length)
+      - >-
+        ocpp_discover_duplicate_recovery | length == 0 or
+        (ocpp_discover_direct_pair | length == 2 and ocpp_discover_direct_pair[1] != 'auto'
+         and not (ocpp_discover_dhcp_enabled | bool))
+      - >-
+        (ocpp_discover_duplicate_recovery | select('match', '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$') | list | length)
+        == (ocpp_discover_duplicate_recovery | length)
     fail_msg: >-
       OCPP Discover requires a Debian-family appliance with a valid charger-facing
       interface and listener port.
