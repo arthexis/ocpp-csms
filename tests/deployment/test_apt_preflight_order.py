@@ -15,6 +15,13 @@ def test_appliance_apt_preflight_precedes_csms_cutover():
 
 def test_roles_do_not_install_packages_after_cutover():
     for role in ("ocpp_csms", "ocpp_discover"):
-        tasks = (ROOT / f"ansible/roles/{role}/tasks/main.yml").read_text()
-        assert "ansible.builtin.apt:" not in tasks
-        assert "update_cache: true" not in tasks
+        for path in (ROOT / f"ansible/roles/{role}/tasks").glob("*.yml"):
+            tasks = path.read_text()
+            assert "ansible.builtin.apt:" not in tasks
+            assert "update_cache: true" not in tasks
+
+def test_optional_discover_packages_share_preflight():
+    playbook = (ROOT / "ansible/playbooks/install.yml").read_text()
+    preflight = playbook.split("Preflight all appliance runtime packages", 1)[1].split("Deploy OCPP CSMS", 1)[0]
+    assert "iputils-arping" in preflight and "ocpp_discover_direct_pair" in preflight
+    assert "dnsmasq-base" in preflight and "ocpp_discover_dhcp_enabled" in preflight

@@ -15,13 +15,6 @@
       OCPP Discover requires a Debian-family appliance with a valid charger-facing
       interface and listener port.
 
-- name: Install duplicate-address probe for explicit direct target recovery
-  become: true
-  ansible.builtin.apt:
-    name: iputils-arping
-    state: present
-  when: ocpp_discover_direct_pair | length == 2
-
 - name: Inspect OCPP Discover charger-facing interface
   ansible.builtin.stat:
     path: "/sys/class/net/{{ ocpp_discover_interface }}"

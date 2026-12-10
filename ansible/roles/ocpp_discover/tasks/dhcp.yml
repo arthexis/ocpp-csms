@@ -30,11 +30,6 @@
       changed_when: false
       check_mode: false
 
-    - name: Install the dnsmasq binary without its default service
-      ansible.builtin.apt:
-        name: dnsmasq-base
-        state: present
-
     - name: Ensure dedicated Discover DHCP configuration directory
       ansible.builtin.file:
         path: /etc/ocpp-discover
