@@ -167,3 +167,10 @@ def test_observer_legacy_env_never_suffices(monkeypatch):
         _run_observer(monkeypatch, [line, line])
     with pytest.raises(RuntimeError, match="passive_observer_stopped"):
         _run_observer(monkeypatch, [line, line], policy=RoutedHttpPolicy(True, "enp7s0"))
+
+
+def test_address_conflict_probes_do_not_wake_discover(monkeypatch):
+    probe = "12:00:00.000000 ARP, Request who-has 10.42.0.50 tell 0.0.0.0, length 28\n"
+    ordinary = "12:00:01.000000 ARP, Request who-has 10.42.0.1 tell 10.42.0.50, length 28\n"
+    evidence, _, _ = _run_observer(monkeypatch, [probe, probe, ordinary, ordinary])
+    assert evidence.capture.endswith(ordinary * 2)

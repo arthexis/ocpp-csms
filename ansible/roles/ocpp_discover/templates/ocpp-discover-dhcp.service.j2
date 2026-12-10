@@ -1,0 +1,13 @@
+[Unit]
+Description=OCPP Discover dedicated charger DHCP
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+StateDirectory=ocpp-discover-dhcp
+ExecStartPre="{{ ocpp_discover_python }}" -m ocpp_discover.dhcp_guard "{{ ocpp_discover_interface }}" "{{ ocpp_discover_dhcp_start }}" "{{ ocpp_discover_dhcp_end }}"
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/ocpp-discover/charger-dhcp.conf
+
+[Install]
+WantedBy=multi-user.target

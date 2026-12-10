@@ -153,6 +153,21 @@ had no matching reply in this sample. A reply is not proof of an assigned
 lease, and a quiet sample is not proof of static addressing. The diagnostic
 does not run a server, claim addresses, or change Discover routing.
 
+### Optional DHCP on a dedicated charger cable
+
+Ansible leaves DHCP disabled by default. If the configured Discover
+interface is a dedicated, physically wired charger link with a static IPv4
+address, set `ocpp_discover_dhcp_enabled: true` and explicitly choose
+`ocpp_discover_dhcp_start` and `ocpp_discover_dhcp_end` within that subnet.
+Reserve these addresses for the charger and do not use the service on a
+segment already served by another DHCP server or shared with management.
+The range contains at most 32 leases. The service refuses ambiguous or
+nonstatic subnets, overlapping uplinks and an interface carrying a default
+route. At boot it rechecks those prerequisites. The service does not
+announce DNS or a router, change interface addresses, or configure IP
+forwarding. Disabling it stops only `ocpp-discover-dhcp.service` and
+preserves its lease file.
+
 ### Passive TLS endpoint observation
 
 `sudo ocpp-discover tls-observe --interface eth0 --seconds 15` captures a bounded

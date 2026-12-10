@@ -20,3 +20,8 @@ ocpp_discover_packages:
   - tcpdump
   - nftables
   - iproute2
+
+# Never infer permission to serve DHCP from discovered traffic.
+ocpp_discover_dhcp_enabled: false
+ocpp_discover_dhcp_start: ""
+ocpp_discover_dhcp_end: ""

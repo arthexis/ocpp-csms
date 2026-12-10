@@ -1,0 +1,10 @@
+# DHCP only. Do not offer DNS or a default route.
+port=0
+interface={{ ocpp_discover_interface }}
+bind-interfaces
+except-interface=lo
+dhcp-range={{ ocpp_discover_dhcp_start }},{{ ocpp_discover_dhcp_end }},1h
+dhcp-lease-max=32
+dhcp-option=option:router
+dhcp-option=option:dns-server
+dhcp-leasefile=/var/lib/ocpp-discover-dhcp/leases

@@ -230,3 +230,6 @@
   until: ocpp_discover_active.stdout.strip() == 'active'
   retries: 20
   delay: 1
+
+- name: Converge optional Discover DHCP server
+  ansible.builtin.include_tasks: dhcp.yml
