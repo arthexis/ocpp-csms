@@ -168,6 +168,15 @@ announce DNS or a router, change interface addresses, or configure IP
 forwarding. Disabling it stops only `ocpp-discover-dhcp.service` and
 preserves its lease file.
 
+### Passive TCP candidate observation
+
+On a dedicated direct link with a known charger and target IPv4 pair,
+`ocpp-discover direct-observe --interface eth0 --peer-ip PEER --target-ip TARGET`
+looks for repeated initial TCP attempts to a single destination port. It
+samples headers only and can report a candidate on any valid port. The
+candidate is not proof of WebSocket or OCPP; this command never claims an
+address, redirects packets, or persists an adaptation.
+
 ### Passive TLS endpoint observation
 
 `sudo ocpp-discover tls-observe --interface eth0 --seconds 15` captures a bounded

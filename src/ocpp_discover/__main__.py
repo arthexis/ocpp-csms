@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from ocpp_discover import dhcp_observe, discover, operator, service, tls_observe
+from ocpp_discover import dhcp_observe, direct_evidence, discover, operator, service, tls_observe
 
 
 def _help_parser() -> argparse.ArgumentParser:
@@ -14,7 +14,7 @@ def _help_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "command",
         nargs="?",
-        help="status, diagnostics, service, run, cleanup, dhcp-observe, or tls-observe",
+        help="status, diagnostics, service, run, cleanup, dhcp-observe, direct-observe, or tls-observe",
     )
     return parser
 
@@ -31,6 +31,8 @@ def main(argv: list[str] | None = None) -> int:
         return operator.main(arguments)
     if command == "dhcp-observe":
         return dhcp_observe.main(arguments[1:])
+    if command == "direct-observe":
+        return direct_evidence.main(arguments[1:])
     if command == "tls-observe":
         return tls_observe.main(arguments[1:])
     if command == "service":
