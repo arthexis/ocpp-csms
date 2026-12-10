@@ -8,7 +8,7 @@ import logging
 import time
 from pathlib import Path
 
-from ocpp_discover import diagnosis, direct_alias, direct_first_contact, provisional, first_contact as discover, handoff, reconcile, routed_http_policy, routed_http_runtime
+from ocpp_discover import diagnosis, direct_alias, direct_first_contact, duplicate_recovery, provisional, first_contact as discover, handoff, reconcile, routed_http_policy, routed_http_runtime
 from ocpp_csms.install_cutover import connection_markers, wait_for_reconnect
 
 _LAB_NETWORKS = tuple(ipaddress.IPv4Network(value) for value in (
@@ -33,6 +33,8 @@ _DEFERRED_REASONS = frozenset({
     "direct_no_unambiguous_tcp_attempt", "ambiguous_direct_tcp_destinations",
     "direct_destination_port_in_use", "direct_charger_already_connected", "direct_port_policy_disabled",
     "direct_claim_no_repeated_arp", "direct_claim_ambiguous_arp", "direct_claim_conflict_or_probe_failed",
+    "duplicate_recovery_no_confirmed_conflict", "duplicate_recovery_active_service",
+    "duplicate_recovery_replacement_in_use",
 })
 _MAX_PASSIVE_RETRY_SECONDS = 60.0
 
@@ -92,49 +94,54 @@ def _reject_known_lab_destination(receipt: object) -> None:
             raise RuntimeError("synthetic_destination_cannot_be_persisted")
 
 
-def _wait_then_discover(*, data_dir: str | Path, runtime_dir: str | Path, persistent_dir: str | Path, interface: str, listen_port: int, grace_seconds: float, arp_seconds: float, tcp_seconds: float, connect_timeout: float, policy: routed_http_runtime.EffectiveRoutedHttpAuthorization | None = None, direct_pair: tuple[str, str] | None = None) -> dict[str, object]:
+def _wait_then_discover(*, data_dir: str | Path, runtime_dir: str | Path, persistent_dir: str | Path, interface: str, listen_port: int, grace_seconds: float, arp_seconds: float, tcp_seconds: float, connect_timeout: float, policy: routed_http_runtime.EffectiveRoutedHttpAuthorization | None = None, direct_pair: tuple[str, str] | None = None, duplicate_pair: tuple[str, str] | None = None) -> dict[str, object]:
     """Wait silently for first charger evidence, prove it, and promote it to durable state."""
-    claim_context = direct_alias.prepare(
-        persistent_dir, interface=interface, peer=direct_pair[0], target=direct_pair[1],
-        data_dir=data_dir, observation_seconds=arp_seconds, listen_port=listen_port,
-    ) if direct_pair is not None else nullcontext()
-    with claim_context as target_ip:
-        if direct_pair is not None:
-            result = direct_first_contact.attempt(
-                interface=interface, peer_ip=direct_pair[0], target_ip=target_ip,
-                listen_port=listen_port, data_dir=data_dir, tcp_seconds=tcp_seconds,
-                connect_timeout=connect_timeout, routed_http_authorization=policy,
-            )
-        else:
-            evidence = diagnosis.wait_for_discovery_evidence(interface, routed_http_policy=policy)
-            result = discover.run_discovery(
-                data_dir=data_dir,
-                state_dir=runtime_dir,
-                interface=interface,
-                listen_port=listen_port,
-                grace_seconds=grace_seconds,
-                arp_seconds=arp_seconds,
-                tcp_seconds=tcp_seconds,
-                connect_timeout=connect_timeout,
-                initial_evidence=evidence.capture,
-                routed_http_policy=policy,
-            )
-        receipt = getattr(result, "receipt", None)
-        charger_id = getattr(result, "charger_id", None)
-        if receipt is None and charger_id and getattr(result, "status", None) == "already_connected":
-            # A direct CSMS connection is not proof of a redirect. The core returned
-            # before claiming an address or installing a rule; retry passively.
-            raise RuntimeError("already_connected_without_adaptation")
-        if receipt is None or charger_id is None:
-            raise RuntimeError("discovery_did_not_produce_proven_adaptation")
-        try:
-            _reject_known_lab_destination(receipt)
-            handoff._promote_persistent_adaptation(persistent_dir, receipt)
-        except BaseException:
+    recovery_context = duplicate_recovery.prepare(
+        persistent_dir, interface=interface, pair=direct_pair, recovery=duplicate_pair,
+        data_dir=data_dir, observation_seconds=arp_seconds,
+    ) if duplicate_pair is not None else nullcontext()
+    with recovery_context:
+        claim_context = direct_alias.prepare(
+            persistent_dir, interface=interface, peer=direct_pair[0], target=direct_pair[1],
+            data_dir=data_dir, observation_seconds=arp_seconds, listen_port=listen_port,
+        ) if direct_pair is not None else nullcontext()
+        with claim_context as target_ip:
             if direct_pair is not None:
-                provisional.remove()
-            raise
-        return {"status": "discovered", "chargers": [charger_id], "result": result.to_json()}
+                result = direct_first_contact.attempt(
+                    interface=interface, peer_ip=direct_pair[0], target_ip=target_ip,
+                    listen_port=listen_port, data_dir=data_dir, tcp_seconds=tcp_seconds,
+                    connect_timeout=connect_timeout, routed_http_authorization=policy,
+                )
+            else:
+                evidence = diagnosis.wait_for_discovery_evidence(interface, routed_http_policy=policy)
+                result = discover.run_discovery(
+                    data_dir=data_dir,
+                    state_dir=runtime_dir,
+                    interface=interface,
+                    listen_port=listen_port,
+                    grace_seconds=grace_seconds,
+                    arp_seconds=arp_seconds,
+                    tcp_seconds=tcp_seconds,
+                    connect_timeout=connect_timeout,
+                    initial_evidence=evidence.capture,
+                    routed_http_policy=policy,
+                )
+            receipt = getattr(result, "receipt", None)
+            charger_id = getattr(result, "charger_id", None)
+            if receipt is None and charger_id and getattr(result, "status", None) == "already_connected":
+                # A direct CSMS connection is not proof of a redirect. The core returned
+                # before claiming an address or installing a rule; retry passively.
+                raise RuntimeError("already_connected_without_adaptation")
+            if receipt is None or charger_id is None:
+                raise RuntimeError("discovery_did_not_produce_proven_adaptation")
+            try:
+                _reject_known_lab_destination(receipt)
+                handoff._promote_persistent_adaptation(persistent_dir, receipt)
+            except BaseException:
+                if direct_pair is not None:
+                    provisional.remove()
+                raise
+            return {"status": "discovered", "chargers": [charger_id], "result": result.to_json()}
 
 
 def _configured_link_is_down(interface: str) -> bool:
@@ -152,7 +159,7 @@ def _configured_link_is_down(interface: str) -> bool:
         return False
 
 
-def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNTIME_DIR, persistent_dir: str | Path = _DEFAULT_PERSISTENT_DIR, interface: str = "eth0", listen_port: int = 9000, grace_seconds: float = 10.0, arp_seconds: float = 15.0, tcp_seconds: float = 15.0, connect_timeout: float = 30.0, boot_timeout: float = _DEFAULT_BOOT_TIMEOUT, wait_interval: float = _DEFAULT_DIAGNOSIS_SECONDS, max_cycles: int | None = None, direct_pair: tuple[str, str] | None = None):
+def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNTIME_DIR, persistent_dir: str | Path = _DEFAULT_PERSISTENT_DIR, interface: str = "eth0", listen_port: int = 9000, grace_seconds: float = 10.0, arp_seconds: float = 15.0, tcp_seconds: float = 15.0, connect_timeout: float = 30.0, boot_timeout: float = _DEFAULT_BOOT_TIMEOUT, wait_interval: float = _DEFAULT_DIAGNOSIS_SECONDS, max_cycles: int | None = None, direct_pair: tuple[str, str] | None = None, duplicate_pair: tuple[str, str] | None = None):
     """Continuously observe, diagnose, and reconcile the proven charger adaptation.
 
     ``max_cycles`` exists only to make bounded unit tests possible. Production callers
@@ -165,6 +172,13 @@ def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNT
     authorization = routed_http_runtime.authorize_routed_http(policy, interface)
 
     has_receipt = handoff.discovered_path(persistent_dir).exists()
+    if not has_receipt and direct_alias.claim_path(persistent_dir).exists():
+        direct_alias.reconcile_claim(persistent_dir)
+    if duplicate_recovery.journal(persistent_dir).exists():
+        duplicate_recovery.reconcile(
+            persistent_dir, handoff.load_discovered(persistent_dir) if has_receipt else None,
+            pair=direct_pair, interface=interface, recovery=duplicate_pair, data_dir=data_dir,
+        )
     if direct_alias.claim_path(persistent_dir).exists():
         direct_alias.reconcile_claim(
             persistent_dir, handoff.load_discovered(persistent_dir) if has_receipt else None,
@@ -189,7 +203,7 @@ def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNT
                     retry_seconds = min(retry_seconds * 2, _MAX_PASSIVE_RETRY_SECONDS)
                     continue
             try:
-                outcome = _wait_then_discover(data_dir=data_dir, runtime_dir=runtime_dir, persistent_dir=persistent_dir, interface=interface, listen_port=listen_port, grace_seconds=grace_seconds, arp_seconds=arp_seconds, tcp_seconds=tcp_seconds, connect_timeout=connect_timeout, policy=authorization, **({"direct_pair": direct_pair} if direct_pair is not None else {}))
+                outcome = _wait_then_discover(data_dir=data_dir, runtime_dir=runtime_dir, persistent_dir=persistent_dir, interface=interface, listen_port=listen_port, grace_seconds=grace_seconds, arp_seconds=arp_seconds, tcp_seconds=tcp_seconds, connect_timeout=connect_timeout, policy=authorization, **({"direct_pair": direct_pair} if direct_pair is not None else {}), **({"duplicate_pair": duplicate_pair} if duplicate_pair is not None else {}))
                 break
             except (ValueError, RuntimeError) as exc:
                 reason = str(exc)
@@ -223,6 +237,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--persistent-dir", default=_DEFAULT_PERSISTENT_DIR)
     parser.add_argument("--interface", default="eth0")
     parser.add_argument("--listen-port", type=int, default=9000)
+    parser.add_argument("--duplicate-recovery", nargs=2, metavar=("OLD_CIDR", "NEW_CIDR"))
     parser.add_argument("--direct-pair", nargs=2, metavar=("CHARGER_IPV4", "LOCAL_TARGET_IPV4"))
     parser.add_argument("--grace-seconds", type=float, default=10.0)
     parser.add_argument("--arp-seconds", type=float, default=15.0)
@@ -237,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     try:
-        outcome = run_service(data_dir=args.data_dir, runtime_dir=args.runtime_dir, persistent_dir=args.persistent_dir, interface=args.interface, listen_port=args.listen_port, grace_seconds=args.grace_seconds, arp_seconds=args.arp_seconds, tcp_seconds=args.tcp_seconds, connect_timeout=args.connect_timeout, boot_timeout=args.boot_timeout, wait_interval=args.wait_interval, direct_pair=tuple(args.direct_pair) if args.direct_pair else None)
+        outcome = run_service(data_dir=args.data_dir, runtime_dir=args.runtime_dir, persistent_dir=args.persistent_dir, interface=args.interface, listen_port=args.listen_port, grace_seconds=args.grace_seconds, arp_seconds=args.arp_seconds, tcp_seconds=args.tcp_seconds, connect_timeout=args.connect_timeout, boot_timeout=args.boot_timeout, wait_interval=args.wait_interval, direct_pair=tuple(args.direct_pair) if args.direct_pair else None, duplicate_pair=tuple(args.duplicate_recovery) if args.duplicate_recovery else None)
     except (RuntimeError, ValueError, OSError) as exc:
         _LOG.error("%s", exc)
         return 1

@@ -12,14 +12,14 @@ from unittest.mock import patch
 import websockets
 from websockets.exceptions import WebSocketException
 
-from ocpp_discover import direct_alias, direct_first_contact, discover, handoff, provisional, service
+from ocpp_discover import direct_alias, direct_first_contact, discover, duplicate_recovery, handoff, provisional, service
 
 
 async def peer(target, port, mode):
-    deadline = asyncio.get_running_loop().time() + 20
+    deadline = asyncio.get_running_loop().time() + 38
     while asyncio.get_running_loop().time() < deadline:
         try:
-            if mode == "non_ocpp":
+            if mode.endswith("non_ocpp"):
                 _, writer = await asyncio.open_connection(target, port)
                 writer.write(b"GET / HTTP/1.1\r\nHost: test.invalid\r\nConnection: close\r\n\r\n")
                 await writer.drain()
@@ -63,6 +63,12 @@ def prove(root, interface, target, charger, mode):
 
     state = root / "state"
     ruleset = root / "isolated.nft"
+    recovering = mode.startswith("duplicate_")
+    pair = (charger, target if recovering else "auto")
+    replacement = (f"{charger}/24", "10.253.57.31/24") if recovering else None
+    if recovering:
+        assert charger in discover.interface_addresses(interface)
+        assert not duplicate_recovery.journal(state).exists()
     assert not handoff.discovered_path(state).exists()
     assert not direct_alias.claim_path(state).exists()
     assert target not in discover.interface_addresses(interface)
@@ -71,12 +77,12 @@ def prove(root, interface, target, charger, mode):
         handoff, "_promote_persistent_adaptation",
         partial(handoff._promote_persistent_adaptation, ruleset_path=ruleset),
     ):
-        if mode == "non_ocpp":
+        if mode.endswith("non_ocpp"):
             try:
                 service._wait_then_discover(
                     data_dir=root / "csms", runtime_dir=root / "runtime", persistent_dir=state,
                     interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=4,
-                    tcp_seconds=3, connect_timeout=3, direct_pair=(charger, "auto"),
+                    tcp_seconds=3, connect_timeout=3, direct_pair=pair, duplicate_pair=replacement,
                 )
             except RuntimeError as exc:
                 assert str(exc) == "provisional_redirect_unproven", exc
@@ -87,21 +93,29 @@ def prove(root, interface, target, charger, mode):
             assert not handoff.discovered_path(state).exists()
             assert target not in discover.interface_addresses(interface)
             assert not direct_alias.claim_path(state).exists()
+            if recovering:
+                assert charger in discover.interface_addresses(interface)
+                assert "10.253.57.31" not in discover.interface_addresses(interface)
+                assert not duplicate_recovery.journal(state).exists()
             return
         result = service._wait_then_discover(
             data_dir=root / "csms", runtime_dir=root / "runtime", persistent_dir=state,
             interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=4,
-            tcp_seconds=3, connect_timeout=3, direct_pair=(charger, "auto"),
+            tcp_seconds=3, connect_timeout=3, direct_pair=pair, duplicate_pair=replacement,
         )
         assert result["chargers"] == ["CI-DC01"], result
         receipt = handoff.load_discovered(state)
         assert (receipt.source_ip, receipt.destination_ips, receipt.destination_port) == (charger, [target], 8000)
         assert ruleset.exists() and provisional.redirect.table_exists()
         assert target in discover.interface_addresses(interface)
+        if recovering:
+            addresses = discover.interface_addresses(interface)
+            assert charger not in addresses and "10.253.57.31" in addresses
+            assert duplicate_recovery.journal(state).exists()
         # Replay restart reconciliation with the same configured link and
         # durable receipt, but no kernel alias (kernel state lost at reboot).
         subprocess.run(["ip", "address", "del", f"{target}/32", "dev", interface], check=True)
-        assert direct_alias.reconcile_claim(state, receipt, pair=(charger, "auto"), interface=interface)
+        assert direct_alias.reconcile_claim(state, receipt, pair=pair, interface=interface)
         assert target in discover.interface_addresses(interface)
 
 

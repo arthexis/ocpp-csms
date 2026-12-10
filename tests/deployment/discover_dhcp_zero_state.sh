@@ -131,3 +131,36 @@ for mode in non_ocpp ocpp; do
   peer_pid=""
 done
 echo "PASS: real DHCP-to-8000 OCPP proof, rollback of ordinary TCP, and isolated persistence"
+
+
+# Separate static duplicate-IP cases, still confined to the disposable cable.
+# The Pi and charger genuinely start with the same IPv4 address; no recovery
+# or target alias is preconfigured. Stop the isolated DHCP process first.
+kill "$server_pid"
+wait "$server_pid" || true
+server_pid=""
+ip netns exec "$pi" nft delete table ip ocpp_field_redirect
+ip -n "$pi" address del 10.253.57.10/32 dev "$pi_link"
+ip -n "$pi" address del 10.253.57.1/24 dev "$pi_link"
+ip -n "$charger" address del 10.253.57.20/24 dev "$ch_link"
+ip -n "$pi" address add 10.253.57.30/24 dev "$pi_link"
+ip -n "$charger" address add 10.253.57.30/24 dev "$ch_link"
+mv "$tmp/state" "$tmp/initial-state"
+mv "$tmp/isolated.nft" "$tmp/initial-route.nft"
+for mode in duplicate_non_ocpp duplicate_ocpp; do
+  ip -n "$charger" neigh flush to 10.253.57.10 dev "$ch_link"
+  ip netns exec "$charger" "$python" "$fixture" peer 10.253.57.10 8000 "$mode" &
+  peer_pid=$!
+  if ! timeout 40 ip netns exec "$pi" "$python" "$fixture" prove "$tmp" "$pi_link" 10.253.57.10 10.253.57.30 "$mode"; then
+    cat "$tmp/csms.log"
+    exit 1
+  fi
+  if [[ "$mode" = duplicate_non_ocpp ]]; then
+    kill "$peer_pid" 2>/dev/null || true
+    wait "$peer_pid" 2>/dev/null || true
+  else
+    wait "$peer_pid"
+  fi
+  peer_pid=""
+done
+echo "PASS: real duplicate IPv4 rollback and Pi-only recovery with fresh OCPP proof"

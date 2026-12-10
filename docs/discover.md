@@ -191,7 +191,15 @@ On the charger cable, use `ocpp-discover duplicate-observe --interface eth0
 --address PI_IPV4` with an address currently assigned to that interface.
 It reports a conflict only after one other MAC claims the address at least
 twice; it ignores our own announcements and unassigned-address probes.
-This command is observation-only. If the charger's configured CSMS target
+This command is observation-only. To opt in to recovery, provide
+`ocpp_discover_duplicate_recovery: [OLD_PI_CIDR, NEW_PI_CIDR]` together with
+a static charger address and an explicit distinct target in
+`ocpp_discover_direct_pair`. Do not enable the managed DHCP server in this
+mode. The Raspberry Pi must have one static IPv4 address on the dedicated
+charger interface and no active session. Discover checks for a duplicate
+replacement, journals the transition, and rolls back unless a fresh OCPP
+session proves the result. The charge point and management interface are
+never reconfigured. If the charger's configured CSMS target
 is also its own duplicate IP, changing the Pi address will not repair that
 target; the charger needs a different reachable CSMS destination.
 

@@ -28,3 +28,6 @@ ocpp_discover_dhcp_end: ""
 
 # Optional exact [charger IPv4, Pi-side configured target IPv4]; no port is configured.
 ocpp_discover_direct_pair: []
+
+# Optional [current Pi CIDR, replacement Pi CIDR] for explicit static direct peers.
+ocpp_discover_duplicate_recovery: []
