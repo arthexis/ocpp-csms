@@ -168,6 +168,18 @@ announce DNS or a router, change interface addresses, or configure IP
 forwarding. Disabling it stops only `ocpp-discover-dhcp.service` and
 preserves its lease file.
 
+### Opt-in direct-cable first contact
+
+On a dedicated charger cable, set `ocpp_discover_direct_pair` to
+`[CHARGER_IPV4, PI_SIDE_TARGET_IPV4]` to consider any destination port for
+that exact pair. Pair the source with a known static charger address or a
+single-address DHCP pool. The target must already be assigned to the Pi's
+charger interface. This mode does not claim an unresolved target address
+or renumber an interface. Existing TCP/80 policy still applies. The probe
+does not redirect a port in use by a local listener, and writes persistent
+state only after matching the fresh WebSocket and OCPP session. Without
+proof, the temporary rule is removed.
+
 ### Passive TCP candidate observation
 
 On a dedicated direct link with a known charger and target IPv4 pair,

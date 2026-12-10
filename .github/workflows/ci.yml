@@ -312,7 +312,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc
 
-      - name: Verify real DHCP from a zero-address charger on an isolated cable
+      - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
         shell: bash
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/deployment/discover_dhcp_zero_state.sh
 

@@ -97,6 +97,11 @@ def apply(candidate: LocalSynCandidate, *, routed_http_authorization: EffectiveR
     if candidate.destination_port == 80:
         if not routed_http_runtime.still_authorized(routed_http_authorization, candidate.interface):
             raise RuntimeError("routed_http_topology_unverified")
+    return _apply_exact(candidate)
+
+
+def _apply_exact(candidate: LocalSynCandidate) -> str:
+    """Apply a scope that the calling path has already authorized."""
     redirect.require_root()
     if not redirect.listener_available(candidate.listen_port):
         raise RuntimeError("listener_unavailable")

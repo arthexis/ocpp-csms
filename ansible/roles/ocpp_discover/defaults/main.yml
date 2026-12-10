@@ -25,3 +25,6 @@ ocpp_discover_packages:
 ocpp_discover_dhcp_enabled: false
 ocpp_discover_dhcp_start: ""
 ocpp_discover_dhcp_end: ""
+
+# Optional exact [charger IPv4, Pi-side configured target IPv4]; no port is configured.
+ocpp_discover_direct_pair: []
