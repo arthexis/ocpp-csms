@@ -185,6 +185,16 @@ does not redirect a port in use by a local listener, and writes persistent
 state only after matching the fresh WebSocket and OCPP session. Without
 proof, the temporary rule is removed.
 
+### Duplicate IPv4 evidence
+
+On the charger cable, use `ocpp-discover duplicate-observe --interface eth0
+--address PI_IPV4` with an address currently assigned to that interface.
+It reports a conflict only after one other MAC claims the address at least
+twice; it ignores our own announcements and unassigned-address probes.
+This command is observation-only. If the charger's configured CSMS target
+is also its own duplicate IP, changing the Pi address will not repair that
+target; the charger needs a different reachable CSMS destination.
+
 ### Passive TCP candidate observation
 
 On a dedicated direct link with a known charger and target IPv4 pair,
