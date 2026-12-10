@@ -93,7 +93,12 @@ echo "PASS: zero-state charger obtained an isolated DHCP lease with no router, D
 # negative protocol evidence first; only the subsequent real OCPP frame may
 # promote an adaptation. All listeners and nftables are namespace-local.
 python3 -m venv "$tmp/venv"
-"$tmp/venv/bin/python" -m pip install --quiet "$repo"
+# pip builds local sources in place. Never create root-owned egg-info or
+# build files in the shared checkout used by the subsequent Ansible fixture.
+mkdir "$tmp/package-source"
+cp "$repo/pyproject.toml" "$repo/README.md" "$tmp/package-source/"
+cp -R "$repo/src" "$tmp/package-source/src"
+"$tmp/venv/bin/python" -m pip install --quiet "$tmp/package-source"
 python="$tmp/venv/bin/python"
 fixture="$repo/tests/deployment/discover_direct_proof_fixture.py"
 mkdir "$tmp/csms"
