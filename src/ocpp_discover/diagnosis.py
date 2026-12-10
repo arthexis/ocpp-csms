@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from ocpp_discover import discover, persistence, provisional, redirect
+from ocpp_discover import arp as arp_evidence, discover, persistence, provisional, redirect
 from ocpp_discover.redirect import RedirectReceipt
 from ocpp_discover.routed_http_runtime import EffectiveRoutedHttpAuthorization
 
@@ -110,7 +110,7 @@ def wait_for_discovery_evidence(interface: str, *, expected: RedirectReceipt | N
                 continue
             source = arp.group("source")
             target = arp.group("target")
-            if source == target:
+            if not arp_evidence.is_peer_request(source, target):
                 continue
             arp_counts[(source, target)] += 1
             if arp_counts[(source, target)] < 2 or target in answered:

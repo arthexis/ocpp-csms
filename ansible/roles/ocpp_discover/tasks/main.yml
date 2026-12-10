@@ -7,6 +7,19 @@
       - ocpp_discover_port | int >= 1
       - ocpp_discover_port | int <= 65535
       - ocpp_csms_service_data_dir is defined
+      - ocpp_discover_direct_pair is sequence and ocpp_discover_direct_pair is not string and ocpp_discover_direct_pair is not mapping
+      - ocpp_discover_direct_pair | length in [0, 2]
+      - ocpp_discover_direct_pair | length == 0 or ocpp_discover_direct_pair[0] is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
+      - ocpp_discover_direct_pair | length == 0 or ocpp_discover_direct_pair[1] is match('^(auto|[0-9]{1,3}(\.[0-9]{1,3}){3})$')
+      - ocpp_discover_duplicate_recovery is sequence and ocpp_discover_duplicate_recovery is not string and ocpp_discover_duplicate_recovery is not mapping
+      - ocpp_discover_duplicate_recovery | length in [0, 2]
+      - >-
+        ocpp_discover_duplicate_recovery | length == 0 or
+        (ocpp_discover_direct_pair | length == 2 and ocpp_discover_direct_pair[1] != 'auto'
+         and not (ocpp_discover_dhcp_enabled | bool))
+      - >-
+        (ocpp_discover_duplicate_recovery | select('match', '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$') | list | length)
+        == (ocpp_discover_duplicate_recovery | length)
     fail_msg: >-
       OCPP Discover requires a Debian-family appliance with a valid charger-facing
       interface and listener port.
@@ -230,3 +243,6 @@
   until: ocpp_discover_active.stdout.strip() == 'active'
   retries: 20
   delay: 1
+
+- name: Converge optional Discover DHCP server
+  ansible.builtin.include_tasks: dhcp.yml

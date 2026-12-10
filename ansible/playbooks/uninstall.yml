@@ -29,6 +29,7 @@
       ansible.builtin.command:
         argv: [systemctl, disable, --now, "{{ item }}"]
       loop:
+        - ocpp-discover-dhcp.service
         - ocpp-discover.service
         - ocpp-csms.service
       register: ocpp_uninstall_disable
@@ -41,8 +42,15 @@
         path: "/etc/systemd/system/{{ item }}"
         state: absent
       loop:
+        - ocpp-discover-dhcp.service
         - ocpp-discover.service
         - ocpp-csms.service
+
+    - name: Remove managed DHCP configuration but retain lease data
+      become: true
+      ansible.builtin.file:
+        path: /etc/ocpp-discover/charger-dhcp.conf
+        state: absent
 
     - name: Reload systemd service registrations
       become: true

@@ -253,3 +253,15 @@ def test_arp_parser_rejects_invalid_interface_before_parsing():
 def test_arp_parser_rejects_nonpositive_request_threshold():
     with pytest.raises(ValueError, match="min_requests_must_be_positive"):
         discover_candidate("", min_requests=0)
+
+
+def test_arp_parser_ignores_address_conflict_probes():
+    from ocpp_discover.arp import discover_candidate
+
+    probe = (
+        "12:00:00.000000 02:00:00:00:00:01 > ff:ff:ff:ff:ff:ff, "
+        "ethertype ARP (0x0806), length 42: ARP, Request who-has 192.168.129.20 "
+        "tell 0.0.0.0, length 28\n"
+    )
+    with pytest.raises(ValueError, match="no_unresolved_arp_candidate"):
+        discover_candidate(probe * 2)

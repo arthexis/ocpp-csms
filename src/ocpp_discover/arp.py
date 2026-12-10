@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections import Counter
 
@@ -23,6 +24,19 @@ _ARP_REPLY = re.compile(
     re.IGNORECASE,
 )
 
+def is_peer_request(source: str, target: str) -> bool:
+    """Ignore address-conflict probes and gratuitous or non-unicast requests."""
+    try:
+        addresses = (ipaddress.IPv4Address(source), ipaddress.IPv4Address(target))
+    except ValueError:
+        return False
+    return source != target and all(
+        not (address.is_unspecified or address.is_multicast or address.is_loopback
+             or int(address) == 0xffffffff)
+        for address in addresses
+    )
+
+
 def discover_candidate(text: str, *, interface: str = _DEFAULT_INTERFACE, min_requests: int = _MIN_REQUESTS) -> DiscoveryCandidate:
     if min_requests < 1:
         raise ValueError("min_requests_must_be_positive")
@@ -40,7 +54,7 @@ def discover_candidate(text: str, *, interface: str = _DEFAULT_INTERFACE, min_re
             continue
         source_ip = request.group("source_ip")
         target_ip = request.group("target_ip")
-        if source_ip == target_ip:
+        if not is_peer_request(source_ip, target_ip):
             continue
         counts[(request.group("src_mac").lower(), source_ip, target_ip)] += 1
     candidates = [

@@ -42,12 +42,14 @@ def _event_watermark(data_dir: str | Path) -> int:
         return int(row[0]) if row else 0
 
 
-def _captured_source_ports(capture: str, source_ip: str, charger_id: str) -> set[int]:
+def _captured_source_ports(capture: str, source_ip: str, charger_id: str, *, target: tuple[str, int] | None = None) -> set[int]:
     """Only ports carrying a matching plaintext WebSocket upgrade qualify."""
     from ocpp_discover.websocket import _tcp_blocks, _GET, _UPGRADE, _CONNECTION
     ports: set[int] = set()
     for packet, payload in _tcp_blocks(capture):
         if packet.group("src") != source_ip:
+            continue
+        if target is not None and (packet.group("dst"), int(packet.group("dst_port"))) != target:
             continue
         get = _GET.search(payload)
         connection = _CONNECTION.search(payload)
@@ -110,7 +112,10 @@ def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.Lo
         signal.signal(signal.SIGTERM, terminate)
     applied = False
     try:
-        if candidate.destination_port == 80:
+        apply_exact = kwargs.get("apply_exact")
+        if apply_exact is not None:
+            apply_exact()
+        elif candidate.destination_port == 80:
             provisional.apply(candidate, routed_http_authorization=kwargs.get("routed_http_authorization"))
         else:
             provisional.apply(candidate)
@@ -125,6 +130,7 @@ def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.Lo
                 capture, interface=candidate.interface, listen_port=candidate.listen_port,
                 source_ip=candidate.source_ip,
                 destination_filter={candidate.destination_ip},
+                **({"exact_destination_port": candidate.destination_port} if apply_exact else {}),
             )
         except ValueError as exc:
             if str(exc) in {"no_plaintext_websocket_upgrade", "secure_or_opaque_traffic"}:
@@ -147,7 +153,10 @@ def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.Lo
             if __import__("time").monotonic() >= deadline:
                 raise RuntimeError("charger_connection_timeout")
             __import__("time").sleep(min(poll_interval, max(0.0, deadline - __import__("time").monotonic())))
-        source_ports = _captured_source_ports(capture, candidate.source_ip, charger_id)
+        source_ports = _captured_source_ports(
+            capture, candidate.source_ip, charger_id,
+            **({"target": (candidate.destination_ip, candidate.destination_port)} if apply_exact else {}),
+        )
         deadline = time.monotonic() + connect_timeout
         while not _session_proven(data_dir, charger_id, candidate.source_ip, source_ports, event_watermark):
             if time.monotonic() >= deadline:

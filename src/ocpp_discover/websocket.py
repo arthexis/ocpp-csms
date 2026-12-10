@@ -48,6 +48,7 @@ def _websocket_receipt(
     listen_port: int,
     source_ip: str | None = None,
     destination_filter: set[str] | None = None,
+    exact_destination_port: int | None = None,
 ) -> RedirectReceipt:
     if not _INTERFACE.fullmatch(interface):
         raise ValueError("invalid_interface")
@@ -63,7 +64,9 @@ def _websocket_receipt(
         if destination_filter is not None and destination_ip not in destination_filter:
             continue
         destination_port = int(packet.group("dst_port"))
-        if destination_port == 443:
+        if exact_destination_port is not None and destination_port != exact_destination_port:
+            continue
+        if destination_port == 443 and exact_destination_port is None:
             saw_tls = True
             continue
         get = _GET.search(payload)

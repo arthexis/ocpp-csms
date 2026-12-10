@@ -20,3 +20,14 @@ ocpp_discover_packages:
   - tcpdump
   - nftables
   - iproute2
+
+# Never infer permission to serve DHCP from discovered traffic.
+ocpp_discover_dhcp_enabled: false
+ocpp_discover_dhcp_start: ""
+ocpp_discover_dhcp_end: ""
+
+# Optional exact [charger IPv4, Pi-side configured target IPv4]; no port is configured.
+ocpp_discover_direct_pair: []
+
+# Optional [current Pi CIDR, replacement Pi CIDR] for explicit static direct peers.
+ocpp_discover_duplicate_recovery: []

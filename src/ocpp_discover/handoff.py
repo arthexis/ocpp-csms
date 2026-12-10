@@ -240,21 +240,22 @@ def _rollback_cutover(state_dir: str | Path, old_service: str) -> None:
         raise RuntimeError("; ".join(errors))
 
 
-def _promote_persistent_adaptation(persistent_state_dir: str | Path, receipt: RedirectReceipt) -> None:
+def _promote_persistent_adaptation(persistent_state_dir: str | Path, receipt: RedirectReceipt, *, ruleset_path: Path | None = None) -> None:
     """Commit a proven live redirect as boot-persistent configuration plus ownership evidence."""
-    ruleset_path = persistence.DEFAULT_RULESET_PATH
+    ruleset_args = {"ruleset_path": ruleset_path} if ruleset_path is not None else {}
+    ruleset_path = ruleset_path or persistence.DEFAULT_RULESET_PATH
     previous_ruleset = ruleset_path.read_text(encoding="utf-8") if ruleset_path.exists() else None
     previous_mode = (ruleset_path.stat().st_mode & 0o777) if ruleset_path.exists() else 0o600
     state_path = discovered_path(persistent_state_dir)
     if state_path.exists():
         raise RuntimeError("discovered_receipt_exists")
     try:
-        persistence.persist_ruleset(receipt)
+        persistence.persist_ruleset(receipt, **ruleset_args)
         persist_discovered(persistent_state_dir, receipt)
     except Exception:
         state_path.unlink(missing_ok=True)
         if previous_ruleset is None:
-            persistence.remove_ruleset()
+            persistence.remove_ruleset(**ruleset_args)
         else:
             persistence.replace_ruleset(previous_ruleset, ruleset_path=ruleset_path, mode=previous_mode)
         raise

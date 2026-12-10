@@ -310,7 +310,11 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 -m pip install --user ansible-core
           sudo apt-get update
-          sudo apt-get install -y python3-venv python3-pip iproute2 nftables tcpdump
+          sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping
+
+      - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
+        shell: bash
+        run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/deployment/discover_dhcp_zero_state.sh
 
       - name: Run real Ansible/systemd fixture on isolated dummy ocppci0
         shell: bash

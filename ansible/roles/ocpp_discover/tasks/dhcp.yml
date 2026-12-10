@@ -1,0 +1,66 @@
+---
+- name: Inspect dedicated Discover DHCP unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/ocpp-discover-dhcp.service
+  register: ocpp_discover_dhcp_installed
+
+- name: Disable only a previously installed Discover DHCP unit
+  become: true
+  ansible.builtin.systemd_service:
+    name: ocpp-discover-dhcp.service
+    enabled: false
+    state: stopped
+  when:
+    - not (ocpp_discover_dhcp_enabled | bool)
+    - ocpp_discover_dhcp_installed.stat.exists
+
+- name: Configure operator-enabled DHCP on the charger link
+  become: true
+  when: ocpp_discover_dhcp_enabled | bool
+  block:
+    - name: Validate DHCP interface and lease pool against host network state
+      ansible.builtin.command:
+        argv:
+          - "{{ ocpp_discover_python }}"
+          - -m
+          - ocpp_discover.dhcp_guard
+          - "{{ ocpp_discover_interface }}"
+          - "{{ ocpp_discover_dhcp_start }}"
+          - "{{ ocpp_discover_dhcp_end }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Ensure dedicated Discover DHCP configuration directory
+      ansible.builtin.file:
+        path: /etc/ocpp-discover
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Validate and install the dedicated DHCP configuration
+      ansible.builtin.template:
+        src: charger-dhcp.conf.j2
+        dest: /etc/ocpp-discover/charger-dhcp.conf
+        owner: root
+        group: root
+        mode: "0644"
+        validate: /usr/sbin/dnsmasq --test --conf-file=%s
+      register: ocpp_discover_dhcp_config
+
+    - name: Install dedicated Discover DHCP systemd unit
+      ansible.builtin.template:
+        src: ocpp-discover-dhcp.service.j2
+        dest: /etc/systemd/system/ocpp-discover-dhcp.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: ocpp_discover_dhcp_unit
+
+    - name: Enable and run only the dedicated Discover DHCP service
+      ansible.builtin.systemd_service:
+        name: ocpp-discover-dhcp.service
+        enabled: true
+        daemon_reload: "{{ ocpp_discover_dhcp_unit.changed }}"
+        state: "{{ 'restarted' if (ocpp_discover_dhcp_config.changed or ocpp_discover_dhcp_unit.changed) else 'started' }}"
+      when: not ansible_check_mode

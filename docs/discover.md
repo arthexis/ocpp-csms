@@ -26,6 +26,7 @@ The installed operator surface is:
 ```text
 ocpp-discover status [--json]
 ocpp-discover diagnostics [--json]
+ocpp-discover dhcp-observe --interface IFACE [--seconds 15]
 ocpp-discover run ...
 ocpp-discover cleanup --state-dir /run/ocpp-discover
 ocpp-discover service ...
@@ -141,6 +142,75 @@ A successful candidate must be proven by fresh CSMS connection and fresh inbound
 ```
 
 Temporary state is rolled back on failure. TLS/WSS traffic is opaque and is refused rather than guessed.
+
+### Passive DHCP first-contact observation
+
+Run `sudo ocpp-discover dhcp-observe --interface eth0 --seconds 15` on the
+configured charger-facing link. It samples at most 256 DHCPv4 packets for up
+to 30 seconds and reports counts, not packet contents or client addresses.
+`repeated_requests_without_reply` means two or more matching client attempts
+had no matching reply in this sample. A reply is not proof of an assigned
+lease, and a quiet sample is not proof of static addressing. The diagnostic
+does not run a server, claim addresses, or change Discover routing.
+
+### Optional DHCP on a dedicated charger cable
+
+Ansible leaves DHCP disabled by default. If the configured Discover
+interface is a dedicated, physically wired charger link with a static IPv4
+address, set `ocpp_discover_dhcp_enabled: true` and explicitly choose
+`ocpp_discover_dhcp_start` and `ocpp_discover_dhcp_end` within that subnet.
+Reserve these addresses for the charger and do not use the service on a
+segment already served by another DHCP server or shared with management.
+The range contains at most 32 leases. The service refuses ambiguous or
+nonstatic subnets, overlapping uplinks and an interface carrying a default
+route. At boot it rechecks those prerequisites. The service does not
+announce DNS or a router, change interface addresses, or configure IP
+forwarding. Disabling it stops only `ocpp-discover-dhcp.service` and
+preserves its lease file.
+
+### Opt-in direct-cable first contact
+
+On a dedicated charger cable, set `ocpp_discover_direct_pair` to
+`[CHARGER_IPV4, PI_SIDE_TARGET_IPV4]` to consider any destination port for
+that exact pair. Use `auto` for the target to select a single repeatedly
+requested, unanswered address from the declared peer; ambiguous observations
+leave the link unchanged. Pair the source with a known static charger address or a
+single-address DHCP pool. For an unassigned target in the same static charger subnet, Discover
+waits for repeated ARP from the configured charger, checks for duplicate
+ownership and temporarily adds a labeled /32 to the Pi's charger interface.
+It removes that alias if the attempt fails. With a proven receipt, restart
+reconciliation restores that exact alias on the same link after another
+duplicate check. It never renumbers the charger or the Pi's primary address. Existing TCP/80 policy still applies. The probe
+does not redirect a port in use by a local listener, and writes persistent
+state only after matching the fresh WebSocket and OCPP session. Without
+proof, the temporary rule is removed.
+
+### Duplicate IPv4 evidence
+
+On the charger cable, use `ocpp-discover duplicate-observe --interface eth0
+--address PI_IPV4` with an address currently assigned to that interface.
+It reports a conflict only after one other MAC claims the address at least
+twice; it ignores our own announcements and unassigned-address probes.
+This command is observation-only. To opt in to recovery, provide
+`ocpp_discover_duplicate_recovery: [OLD_PI_CIDR, NEW_PI_CIDR]` together with
+a static charger address and an explicit distinct target in
+`ocpp_discover_direct_pair`. Do not enable the managed DHCP server in this
+mode. The Raspberry Pi must have one static IPv4 address on the dedicated
+charger interface and no active session. Discover checks for a duplicate
+replacement, journals the transition, and rolls back unless a fresh OCPP
+session proves the result. The charge point and management interface are
+never reconfigured. If the charger's configured CSMS target
+is also its own duplicate IP, changing the Pi address will not repair that
+target; the charger needs a different reachable CSMS destination.
+
+### Passive TCP candidate observation
+
+On a dedicated direct link with a known charger and target IPv4 pair,
+`ocpp-discover direct-observe --interface eth0 --peer-ip PEER --target-ip TARGET`
+looks for repeated initial TCP attempts to a single destination port. It
+samples headers only and can report a candidate on any valid port. The
+candidate is not proof of WebSocket or OCPP; this command never claims an
+address, redirects packets, or persists an adaptation.
 
 ### Passive TLS endpoint observation
 

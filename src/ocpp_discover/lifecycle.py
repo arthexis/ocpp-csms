@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from ocpp_discover import handoff, persistence
+from ocpp_discover import direct_alias, duplicate_recovery, handoff, persistence
 
 DEFAULT_PERSISTENT_DIR = Path("/var/lib/ocpp-discover")
 
@@ -34,6 +34,10 @@ def remove_persistent_state(*, persistent_dir: str | Path = DEFAULT_PERSISTENT_D
     """Remove only Discover-owned durable state and persistent nftables integration."""
     removed: list[Path] = []
     root = Path(persistent_dir).expanduser()
+    if direct_alias.release(root):
+        removed.append(direct_alias.claim_path(root))
+    if duplicate_recovery.release(root):
+        removed.append(duplicate_recovery.journal(root))
     path = handoff.discovered_path(root)
     if path.exists():
         path.unlink()
