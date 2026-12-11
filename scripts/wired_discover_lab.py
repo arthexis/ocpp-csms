@@ -463,5 +463,8 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="ocpp-wired-lab-") as directory:
             lab(Path(directory))
     else:
-        # Root already has the privileges needed for the isolated network and\n        # mount namespaces; a nested user namespace hides runner-owned venvs.\n        namespace_flags = "-nm" if os.geteuid() == 0 else "-Urnm"\n        run("unshare", namespace_flags, sys.executable, str(SCRIPT), "--isolated",
+        # Root already has the privileges needed for the isolated network and
+        # mount namespaces; a nested user namespace hides runner-owned venvs.
+        namespace_flags = "-nm" if os.geteuid() == 0 else "-Urnm"
+        run("unshare", namespace_flags, sys.executable, str(SCRIPT), "--isolated",
             os.readlink("/proc/self/ns/net"), os.readlink("/proc/self/ns/mnt"))
