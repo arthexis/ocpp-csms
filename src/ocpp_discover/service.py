@@ -169,11 +169,12 @@ def _run_wired_service(*, scope, policy, data_dir, persistent_dir, interface,
         try:
             if handoff.discovered_path(persistent_dir).exists():
                 receipt = handoff.load_discovered(persistent_dir)
-                if (not scope.matches(receipt, interface, listen_port)
+                admitted_scope = scope or wired_contact.receipt_scope(receipt)
+                if (not admitted_scope.matches(receipt, interface, listen_port)
                         or not policy.authorizes(interface)):
                     raise RuntimeError("wired_contact_receipt_outside_scope")
                 outcome = wired_contact.observe_persistent(
-                    scope=scope, receipt=receipt, data_dir=data_dir, tcp_seconds=tcp_seconds,
+                    scope=admitted_scope, receipt=receipt, data_dir=data_dir, tcp_seconds=tcp_seconds,
                     connect_timeout=connect_timeout,
                 )
             else:
@@ -185,8 +186,9 @@ def _run_wired_service(*, scope, policy, data_dir, persistent_dir, interface,
                 if receipt is not None:
                     try:
                         _reject_known_lab_destination(receipt)
-                        handoff._promote_persistent_adaptation(persistent_dir, receipt)
-                        wired_contact.promote_live(receipt)
+                        handoff._promote_persistent_adaptation(
+                            persistent_dir, receipt, activate=wired_contact.promote_live,
+                        )
                     except BaseException:
                         wired_contact.remove_probe()
                         raise
@@ -204,7 +206,7 @@ def _run_wired_service(*, scope, policy, data_dir, persistent_dir, interface,
             return outcome
 
 
-def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNTIME_DIR, persistent_dir: str | Path = _DEFAULT_PERSISTENT_DIR, interface: str = "eth0", listen_port: int = 9000, grace_seconds: float = 10.0, arp_seconds: float = 15.0, tcp_seconds: float = 15.0, connect_timeout: float = 30.0, boot_timeout: float = _DEFAULT_BOOT_TIMEOUT, wait_interval: float = _DEFAULT_DIAGNOSIS_SECONDS, max_cycles: int | None = None, direct_pair: tuple[str, str] | None = None, duplicate_pair: tuple[str, str] | None = None, wired_scope: wired_contact.Scope | None = None, policy_path: Path | None = None):
+def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNTIME_DIR, persistent_dir: str | Path = _DEFAULT_PERSISTENT_DIR, interface: str = "eth0", listen_port: int = 9000, grace_seconds: float = 10.0, arp_seconds: float = 15.0, tcp_seconds: float = 15.0, connect_timeout: float = 30.0, boot_timeout: float = _DEFAULT_BOOT_TIMEOUT, wait_interval: float = _DEFAULT_DIAGNOSIS_SECONDS, max_cycles: int | None = None, direct_pair: tuple[str, str] | None = None, duplicate_pair: tuple[str, str] | None = None, wired_scope: wired_contact.Scope | None = None, wired_auto: bool = False, policy_path: Path | None = None):
     """Continuously observe, diagnose, and reconcile the proven charger adaptation.
 
     ``max_cycles`` exists only to make bounded unit tests possible. Production callers
@@ -215,7 +217,7 @@ def run_service(*, data_dir: str | Path, runtime_dir: str | Path = _DEFAULT_RUNT
     if any((link / name).exists() for name in ("wireless", "phy80211")):
         raise ValueError("discover_requires_wired_interface")
     policy = routed_http_policy.load_policy(**({"path": policy_path} if policy_path else {}), default_interface=interface)
-    if wired_scope is not None:
+    if wired_auto or wired_scope is not None:
         if direct_pair is not None or duplicate_pair is not None:
             raise ValueError("wired_contact_conflicts_with_direct_repair")
         return _run_wired_service(
@@ -294,6 +296,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--interface", default="eth0")
     parser.add_argument("--listen-port", type=int, default=9000)
     parser.add_argument("--duplicate-recovery", nargs=2, metavar=("OLD_CIDR", "NEW_CIDR"))
+    parser.add_argument("--wired-auto", action="store_true")
     parser.add_argument("--wired-scope", nargs=3, metavar=("PEER_IPV4", "LOCAL_IPV4", "CHARGER_ID"))
     parser.add_argument("--direct-pair", nargs=2, metavar=("CHARGER_IPV4", "LOCAL_TARGET_IPV4"))
     parser.add_argument("--grace-seconds", type=float, default=10.0)
@@ -309,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     try:
-        outcome = run_service(data_dir=args.data_dir, runtime_dir=args.runtime_dir, persistent_dir=args.persistent_dir, interface=args.interface, listen_port=args.listen_port, grace_seconds=args.grace_seconds, arp_seconds=args.arp_seconds, tcp_seconds=args.tcp_seconds, connect_timeout=args.connect_timeout, boot_timeout=args.boot_timeout, wait_interval=args.wait_interval, direct_pair=tuple(args.direct_pair) if args.direct_pair else None, duplicate_pair=tuple(args.duplicate_recovery) if args.duplicate_recovery else None, wired_scope=wired_contact.Scope(*args.wired_scope) if args.wired_scope else None)
+        outcome = run_service(data_dir=args.data_dir, runtime_dir=args.runtime_dir, persistent_dir=args.persistent_dir, interface=args.interface, listen_port=args.listen_port, grace_seconds=args.grace_seconds, arp_seconds=args.arp_seconds, tcp_seconds=args.tcp_seconds, connect_timeout=args.connect_timeout, boot_timeout=args.boot_timeout, wait_interval=args.wait_interval, direct_pair=tuple(args.direct_pair) if args.direct_pair else None, duplicate_pair=tuple(args.duplicate_recovery) if args.duplicate_recovery else None, wired_scope=wired_contact.Scope(*args.wired_scope) if args.wired_scope else None, wired_auto=args.wired_auto)
     except (RuntimeError, ValueError, OSError) as exc:
         _LOG.error("%s", exc)
         return 1

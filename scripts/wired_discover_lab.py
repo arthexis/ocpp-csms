@@ -1,9 +1,10 @@
-"""Run real CSMS, Discover and an OCPP 1.6 client in disposable namespaces."""
+"""Run CSMS, Discover and the pinned OCPP simulator in disposable namespaces."""
 from __future__ import annotations
 
 import asyncio
 import json
 import os
+import select
 from pathlib import Path
 import signal
 import shutil
@@ -14,8 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-
-import websockets
 
 SCRIPT = Path(__file__).resolve()
 PEER = "10.74.1.2"
@@ -48,7 +47,7 @@ def route(name, destination, via):
 
 async def client(host, port, mode):
     if mode in {"tcp", "http", "tls", "ambiguous"}:
-        for _ in range(30):
+        for _ in range(60):
             for candidate in ([port, port + 1] if mode == "ambiguous" else [port]):
                 try:
                     with socket.create_connection((host, candidate), timeout=0.2) as conn:
@@ -62,30 +61,57 @@ async def client(host, port, mode):
             await asyncio.sleep(0.12)
         return
 
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
+    if mode == "reject":
         try:
-            async with websockets.connect(
-                f"ws://{host}:{port}/{CHARGER}", subprotocols=["ocpp1.6"], open_timeout=2,
-            ) as ws:
-                assert mode != "reject", "OCPP accepted on the non-wired uplink"
-                for number, (action, payload) in enumerate((
-                    ("BootNotification", {"chargePointVendor": "Lab", "chargePointModel": "OCPP16"}),
-                    ("StatusNotification", {"connectorId": 1, "status": "Available", "errorCode": "NoError"}),
-                )):
-                    await ws.send(json.dumps([2, str(number), action, payload]))
-                    response = json.loads(await asyncio.wait_for(ws.recv(), 5))
-                    assert response[0:2] == [3, str(number)], response
-                    if number == 0:
-                        assert response[2]["status"] == "Accepted", response
-                print("BootNotification and connector status accepted", flush=True)
-                await asyncio.sleep(7)
-                return
+            with socket.create_connection((host, port), timeout=2):
+                raise AssertionError("OCPP listener reachable on the secondary uplink")
+        except ConnectionRefusedError:
+            return
+
+
+
+async def simulator(host, port):
+    from importlib.metadata import version
+
+    from ocpp.v16 import call
+    from ocpp_simulator.charger import SimulatorChargePoint
+    from websockets import connect
+
+    print("simulator client loaded", flush=True)
+    assert sys.stdin.readline().strip() == "start"
+    stop = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    url = f"ws://{host}:{port}/{CHARGER}"
+    print(f"ocpp-simulator {version('ocpp-simulator')} connecting to {url}", flush=True)
+    deadline = time.monotonic() + 18
+    while True:
+        try:
+            ws = await connect(url, subprotocols=["ocpp1.6"], open_timeout=2)
+            break
         except (OSError, TimeoutError):
-            if mode == "reject":
-                return
-            await asyncio.sleep(0.15)
-    raise AssertionError("OCPP client did not connect")
+            if time.monotonic() >= deadline:
+                raise
+            await asyncio.sleep(0.18)
+    try:
+        assert ws.subprotocol == "ocpp1.6"
+        point = SimulatorChargePoint(
+            CHARGER, ws, vendor="Arthexis", model="Simulator", connectors=1,
+            power_kw=7.2, meter_interval=1, battery_kwh=60, initial_soc=30, seed=1,
+        )
+        receiver = asyncio.create_task(point.start())
+        try:
+            response = await asyncio.wait_for(point.boot(), 5)
+            assert response.status == "Accepted"
+            await asyncio.wait_for(point.call(call.StatusNotificationPayload(
+                connector_id=1, error_code="NoError", status="Available",
+            )), 5)
+            print("BootNotification: Accepted, connector 1: Available", flush=True)
+            await asyncio.wait_for(stop.wait(), 45)
+        finally:
+            receiver.cancel()
+            await asyncio.gather(receiver, return_exceptions=True)
+    finally:
+        await ws.close()
 
 
 def lab(directory):
@@ -166,22 +192,24 @@ int initgroups(const char *user, gid_t group) {
                                  str(Path(sys.executable).with_name("ocpp-csms")), "--data-dir", str(data), "serve"))
     children = [server]
     try:
-        deadline = time.monotonic() + 8
-        while True:
-            assert server.poll() is None, "CSMS failed to start"
-            try:
-                validate_storage(data, server.pid)
-                break
-            except RuntimeError:
-                if time.monotonic() >= deadline:
-                    raise
-                time.sleep(0.1)
-        time.sleep(0.7)
+        deadline = time.monotonic() + 30
+        while not (data / "control.sock").is_socket():
+            assert server.poll() is None and time.monotonic() < deadline, "CSMS failed to start"
+            time.sleep(0.1)
+        validate_storage(data, server.pid)
 
         def launch(name, host, port, mode):
-            proc = subprocess.Popen(ns(name, sys.executable, str(SCRIPT),
-                                       "--client", host, str(port), mode))
+            if mode == "ocpp":
+                simulator_python = os.environ.get("OCPP_WIRED_LAB_SIMULATOR_PYTHON", sys.executable)
+                command = (simulator_python, str(SCRIPT), "--simulator", host, str(port))
+            else:
+                command = (sys.executable, str(SCRIPT), "--client", host, str(port), mode)
+            pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True} if mode == "ocpp" else {}
+            proc = subprocess.Popen(ns(name, *command), **pipes)
             children.append(proc)
+            if mode == "ocpp":
+                assert select.select([proc.stdout], [], [], 30)[0], "simulator imports timed out"
+                assert proc.stdout.readline().strip() == "simulator client loaded"
             return proc
 
         assert launch("uplink", "10.74.3.2", 9000, "reject").wait(timeout=5) == 0
@@ -205,20 +233,20 @@ int initgroups(const char *user, gid_t group) {
                     "from urllib.request import urlopen; "
                     "assert urlopen('http://10.74.3.2:8080',timeout=2).status==200"))
 
-        def discover(port, status, mode="ocpp", persistent=None, origin=PEER, reason=None):
+        def discover(port, status, mode="ocpp", persistent=None, reason=None, test_expiry=False):
             state = persistent or Path(tempfile.mkdtemp(dir=directory))
             expression = (
                 "from pathlib import Path; from ocpp_discover.service import run_service; "
-                "from ocpp_discover.wired_contact import Scope; "
                 f"r=run_service(data_dir={str(data)!r}, persistent_dir={str(state)!r}, "
-                f"runtime_dir={str(runtime)!r}, wired_scope=Scope({origin!r},{TARGET!r},{CHARGER!r}), "
-                f"policy_path=Path({str(policy)!r}), tcp_seconds=2, connect_timeout=3, max_cycles=1); "
+                f"runtime_dir={str(runtime)!r}, wired_auto=True, "
+                f"policy_path=Path({str(policy)!r}), tcp_seconds=5, connect_timeout=3, max_cycles=1); "
                 f"assert r['status']=={status!r}, r; "
                 f"assert {reason is None!r} or r.get('reason')=={reason!r}, r; print(r)"
             )
+            peer = launch("sim", TARGET, port, mode) if mode == "ocpp" else None
             discovery = subprocess.Popen(ns("sat", sys.executable, "-c", expression), start_new_session=True)
             children.append(discovery)
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 20
             children_path = Path(f"/proc/{discovery.pid}/task/{discovery.pid}/children")
             while discovery.poll() is None and time.monotonic() < deadline:
                 try:
@@ -228,18 +256,57 @@ int initgroups(const char *user, gid_t group) {
                 except (FileNotFoundError, ProcessLookupError):
                     pass
                 time.sleep(0.03)
+            else:
+                raise AssertionError("Discover did not start capture")
             time.sleep(0.2)
-            peer = launch("sim", TARGET, port, mode)
-            assert discovery.wait(timeout=17) == 0
-            assert peer.wait(timeout=16) == 0
+            with sqlite3.connect(data / DATABASE_FILENAME) as conn:
+                cursor = conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+            if peer is None:
+                peer = launch("sim", TARGET, port, mode)
+            else:
+                peer.stdin.write("start\n")
+                peer.stdin.close()
+            if test_expiry:
+                probe = ns("sat", "nft", "-j", "list", "set", "ip", "ocpp_wired_probe", "peers")
+                deadline = time.monotonic() + 10
+                while subprocess.run(probe, capture_output=True).returncode:
+                    assert discovery.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.1)
+                discovery.send_signal(signal.SIGSTOP)
+                try:
+                    # A paused Discover process cannot clean up the rule.
+                    # Verify the kernel expires the peer and new TCP fails.
+                    deadline = time.monotonic() + 20
+                    while any(item["set"].get("elem") for item in json.loads(
+                            run(*probe, capture_output=True).stdout)["nftables"] if "set" in item):
+                        assert time.monotonic() < deadline
+                        time.sleep(0.25)
+                    tcp = ("import socket; "
+                           f"socket.create_connection(({TARGET!r},{port}),2).close()")
+                    expired = subprocess.run(ns("sim", sys.executable, "-c", tcp), capture_output=True)
+                    assert expired.returncode and b"ConnectionRefusedError" in expired.stderr, expired.stderr
+                    print("Provisional peer expired while Discover was paused", flush=True)
+                finally:
+                    discovery.send_signal(signal.SIGCONT)
+            assert discovery.wait(timeout=23) == 0
+            if mode == "ocpp":
+                deadline = time.monotonic() + 5
+                with sqlite3.connect(data / DATABASE_FILENAME) as conn:
+                    while not conn.execute(
+                        "SELECT 1 FROM events WHERE id > ? AND charger_id = ? "
+                        "AND direction = 'in' AND action = 'StatusNotification'", (cursor, CHARGER),
+                    ).fetchone():
+                        assert time.monotonic() < deadline and peer.poll() is None
+                        time.sleep(0.1)
+                peer.terminate()
+            assert peer.wait(timeout=32) == 0
+            if mode == "ocpp":
+                print(peer.stdout.read(), end="", flush=True)
             return state
 
         route("sat", "10.74.1.0/24", "10.74.3.1")
         discover(8100, "deferred", "tcp", reason="wired_contact_return_route")
         route("sat", "10.74.1.0/24", "10.74.2.1")
-        address("sat", "wifi0", "10.74.2.254/24")
-        discover(8100, "deferred", "tcp", reason="wired_contact_route_overlap")
-        run(*ns("sat", "ip", "address", "del", "10.74.2.254/24", "dev", "wifi0"))
         run(*ns("router", "nft", "-f", "-"), input="""
 table ip lab_snat {
     chain postrouting {
@@ -248,7 +315,7 @@ table ip lab_snat {
     }
 }
 """)
-        discover(8100, "deferred", "tcp", reason="wired_contact_no_attempt")
+        discover(8100, "deferred", "tcp", reason="wired_contact_gateway_source")
         run(*ns("router", "nft", "delete", "table", "ip", "lab_snat"))
 
         direct = discover(9000, "direct")
@@ -270,13 +337,27 @@ table ip lab_snat {
             discover(port, "persistent", persistent=state)
             run(*ns("sat", "nft", "delete", "table", "ip", "ocpp_field_redirect"))
             Path("/etc/ocpp-discover/nftables.conf").unlink()
+        occupied = subprocess.Popen(ns("sat", sys.executable, "-m", "http.server", "8181",
+                                       "--bind", TARGET, "--directory", str(runtime)),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        children.append(occupied)
+        occupied_check = ("from urllib.request import urlopen; "
+                          f"assert urlopen('http://{TARGET}:8181',timeout=2).status==200")
+        deadline = time.monotonic() + 5
+        while subprocess.run(ns("sim", sys.executable, "-c", occupied_check),
+                             capture_output=True).returncode:
+            assert time.monotonic() < deadline and occupied.poll() is None
+            time.sleep(0.1)
+        discover(8181, "deferred", "http", reason="wired_contact_no_attempt")
+        run(*ns("sim", sys.executable, "-c", occupied_check))
+
         for mode, reason in (
             ("tcp", "provisional_redirect_unproven"),
             ("http", "provisional_redirect_unproven"),
             ("tls", "provisional_redirect_unproven"),
-            ("ambiguous", "ambiguous_direct_tcp_destinations"),
+            ("ambiguous", "ambiguous_wired_endpoints"),
         ):
-            state = discover(8100, "deferred", mode, reason=reason)
+            state = discover(8100, "deferred", mode, reason=reason, test_expiry=mode == "tcp")
             assert not (state / "discovered.json").exists()
             rules = run(*ns("sat", "nft", "list", "tables"), capture_output=True).stdout
             assert "ocpp_" not in rules, rules
@@ -294,7 +375,28 @@ table ip lab_snat {
         run(*ns("router", "ip", "link", "set", "br0", "up"))
         run(*ns("sim", "ip", "address", "flush", "dev", "eth0"))
         address("sim", "eth0", "10.74.2.3/24")
-        discover(9000, "direct", origin="10.74.2.3")
+        discover(9000, "direct")
+        # Same connected prefix on both uplinks. Install a lab-only source rule
+        # for the wired address, leaving the uplink's default route intact.
+        default_before = run(*ns("sat", "ip", "route", "show", "default"), capture_output=True).stdout
+        link("router", "shared0", "uplink", "shared0")
+        run(*ns("router", "ip", "link", "set", "shared0", "master", "br0"))
+        run(*ns("uplink", "ip", "link", "add", "br0", "type", "bridge"))
+        run(*ns("uplink", "ip", "address", "flush", "dev", "eth0"))
+        for port in ("eth0", "shared0"):
+            run(*ns("uplink", "ip", "link", "set", port, "master", "br0"))
+        run(*ns("uplink", "ip", "link", "set", "br0", "up"))
+        address("uplink", "br0", "10.74.3.1/24")
+        address("uplink", "br0", "fd74:3::1/64")
+        address("sat", "wifi0", "10.74.2.254/24")
+        run(*ns("sat", "sysctl", "-qw", "net.ipv4.conf.all.arp_ignore=1",
+                "net.ipv4.conf.all.arp_announce=2"))
+        run(*ns("sat", "ip", "route", "add", "table", "104", "10.74.2.0/24", "dev", "eth0", "src", TARGET))
+        run(*ns("sat", "ip", "rule", "add", "pref", "104", "from", TARGET, "lookup", "104"))
+        discover(9000, "direct")
+        assert run(*ns("sat", "ip", "route", "show", "default"), capture_output=True).stdout == default_before
+        check_management()
+        run(*ns("uplink", "ip", "link", "set", "shared0", "down"))
 
         with sqlite3.connect(data / DATABASE_FILENAME) as conn:
             assert conn.execute("PRAGMA user_version").fetchone()[0] == CURRENT_SCHEMA_VERSION
@@ -305,7 +407,7 @@ table ip lab_snat {
                 WHERE e.direction = 'in' GROUP BY s.remote_ip, e.action
             """).fetchall()
         assert (PEER, "BootNotification", 5) in rows and (PEER, "StatusNotification", 5) in rows, rows
-        assert ("10.74.2.3", "BootNotification", 1) in rows, rows
+        assert ("10.74.2.3", "BootNotification", 2) in rows, rows
         address("sim", "eth0", "fd74:2::3/64")
         ipv6_data = directory / "ipv6"
         ipv6_server = subprocess.Popen(ns(
@@ -353,6 +455,8 @@ table ip lab_snat {
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--client"]:
         asyncio.run(client(sys.argv[2], int(sys.argv[3]), sys.argv[4]))
+    elif sys.argv[1:2] == ["--simulator"]:
+        asyncio.run(simulator(sys.argv[2], int(sys.argv[3])))
     elif sys.argv[1:2] == ["--isolated"]:
         assert os.readlink("/proc/self/ns/net") != sys.argv[2]
         assert os.readlink("/proc/self/ns/mnt") != sys.argv[3]

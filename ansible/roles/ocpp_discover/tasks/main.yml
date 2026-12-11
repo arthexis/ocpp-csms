@@ -10,8 +10,11 @@
         ocpp_discover_wired_scope | length == 0 or
         (ocpp_discover_wired_scope[0] is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
          and ocpp_discover_wired_scope[1] is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
-         and ocpp_discover_wired_scope[2] is match('^[A-Za-z0-9_.-]+$')
-         and ocpp_discover_direct_pair | length == 0
+         and ocpp_discover_wired_scope[2] is match('^[A-Za-z0-9_.-]+$'))
+      - >-
+        (not (ocpp_discover_wired_auto | bool) and ocpp_discover_wired_scope | length == 0) or
+        (ocpp_discover_direct_pair | length == 0
+         and ocpp_discover_duplicate_recovery | length == 0
          and not (ocpp_discover_dhcp_enabled | bool)
          and (ocpp_csms_wired_interface | default('')) == ocpp_discover_interface
          and (ocpp_csms_host | default('0.0.0.0')) == '0.0.0.0'

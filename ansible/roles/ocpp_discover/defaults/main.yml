@@ -35,3 +35,4 @@ ocpp_discover_duplicate_recovery: []
 # Optional [originating charger IPv4, satellite wired IPv4, OCPP charger ID].
 # May be reached through a routed or shared Ethernet segment.
 ocpp_discover_wired_scope: []
+ocpp_discover_wired_auto: false

@@ -1,28 +1,31 @@
 """First contact for shared Ethernet and routed traffic delivered to a satellite."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import ipaddress
 import json
 import math
 from pathlib import Path
+import re
 import socket
 import subprocess
 
 from ocpp_discover import diagnosis, direct_evidence, discover, first_contact, persistence, provisional, redirect
 from ocpp_discover.capture import _bounded_tcpdump
 from ocpp_discover.redirect import RedirectReceipt
+from ocpp_discover.websocket import _TCP_PACKET, _tcp_blocks
 
 
 @dataclass(frozen=True)
 class Scope:
     peer: str
     target: str
-    charger_id: str
+    charger_id: str | None
 
     def __post_init__(self):
         direct_evidence.select_endpoint("", peer_ip=self.peer, target_ip=self.target, listen_port=9000)
-        if not self.charger_id or "/" in self.charger_id or "?" in self.charger_id:
+        if self.charger_id is not None and (not self.charger_id or "/" in self.charger_id or "?" in self.charger_id):
             raise ValueError("invalid_wired_charger_id")
 
     def matches(self, receipt: RedirectReceipt, interface: str, listen_port: int) -> bool:
@@ -35,7 +38,16 @@ class Scope:
         )
 
 
-def guard(scope: Scope, interface: str, *, ifindex: int | None = None) -> int:
+def receipt_scope(receipt: RedirectReceipt) -> Scope:
+    from ocpp_csms.server import charge_point_id_from_path
+
+    if len(receipt.destination_ips) != 1 or len(receipt.requests) != 1:
+        raise RuntimeError("wired_contact_persistent_mismatch")
+    return Scope(receipt.source_ip, receipt.destination_ips[0],
+                 charge_point_id_from_path(receipt.requests[0].path))
+
+
+def interface_index(interface: str, *, ifindex: int | None = None) -> int:
     if not discover._INTERFACE.fullmatch(interface) or interface in {"any", "lo", ".", ".."} or interface.startswith("-"):
         raise ValueError("invalid_wired_contact_interface")
     link = Path("/sys/class/net") / interface
@@ -47,27 +59,43 @@ def guard(scope: Scope, interface: str, *, ifindex: int | None = None) -> int:
         raise RuntimeError("wired_contact_interface_unavailable") from None
     if not wired or (ifindex is not None and index != ifindex):
         raise RuntimeError("wired_contact_interface_unavailable")
-    if scope.target not in discover.interface_addresses(interface) or scope.peer in discover.host_addresses():
-        raise RuntimeError("wired_contact_addresses_unavailable")
-    routes = subprocess.run(
-        ["ip", "-4", "-j", "route", "get", scope.peer, "from", scope.target],
-        capture_output=True, text=True, timeout=5,
-    )
-    selected = json.loads(routes.stdout) if routes.returncode == 0 else []
-    if len(selected) != 1 or selected[0].get("dev") != interface:
-        raise RuntimeError("wired_contact_return_route")
-    # Reject an overlapping connected subnet on another interface even when one
-    # route currently wins by metric.
+    return index
+
+
+def guard(scope: Scope, interface: str, *, ifindex: int | None = None,
+          redirecting: bool = False) -> int:
+    index = interface_index(interface, ifindex=ifindex)
     addresses = subprocess.run(["ip", "-4", "-j", "address", "show"], check=True,
                                capture_output=True, text=True, timeout=5)
-    peer, target = ipaddress.IPv4Address(scope.peer), ipaddress.IPv4Address(scope.target)
+    wired = []
+    other = set()
     for device in json.loads(addresses.stdout):
+        assigned = [address["local"] for address in device["addr_info"]]
         if device["ifname"] == interface:
-            continue
-        for address in device["addr_info"]:
-            subnet = ipaddress.IPv4Network((address["local"], address["prefixlen"]), strict=False)
-            if peer in subnet or target in subnet:
-                raise RuntimeError("wired_contact_route_overlap")
+            wired = assigned
+        else:
+            other.update(assigned)
+    if scope.target not in wired or scope.peer in other or scope.peer in wired:
+        raise RuntimeError("wired_contact_addresses_unavailable")
+    # Linux redirect chooses the primary ingress address for the CSMS socket.
+    # Verify its return lookup as well as the original wire destination.
+    sources = {scope.target, wired[0]} if redirecting else {scope.target}
+    if sources & other:
+        raise RuntimeError("wired_contact_route_overlap")
+    for source in sorted(sources):
+        routes = subprocess.run(
+            ["ip", "-4", "-j", "route", "get", scope.peer, "from", source],
+            capture_output=True, text=True, timeout=5,
+        )
+        selected = json.loads(routes.stdout) if routes.returncode == 0 else []
+        if len(selected) != 1 or selected[0].get("dev") != interface:
+            raise RuntimeError("wired_contact_return_route")
+    routes = subprocess.run(["ip", "-4", "-j", "route", "show", "table", "all"],
+                            check=True, capture_output=True, text=True, timeout=5)
+    if any(hop.get("gateway") == scope.peer
+           for route in json.loads(routes.stdout)
+           for hop in [route, *route.get("nexthops", [])]):
+        raise RuntimeError("wired_contact_gateway_source")
     return index
 
 
@@ -75,20 +103,33 @@ DEFERRED_REASONS = frozenset({
     "wired_contact_interface_unavailable", "wired_contact_addresses_unavailable",
     "wired_contact_return_route", "wired_contact_route_overlap",
     "wired_contact_redirect_disabled", "wired_contact_no_attempt",
+    "wired_contact_gateway_source", "wired_contact_capture_saturated",
+    "ambiguous_wired_endpoints", "ambiguous_websocket_sources",
     "ambiguous_wired_sessions", "ambiguous_charger_identity", "unexpected_wired_charger",
     "wired_contact_persistent_mismatch", "no_plaintext_websocket_upgrade",
     "direct_destination_port_in_use", "listener_unavailable", "target_listener_unavailable",
 })
 
 
-def capture(scope: Scope, interface: str, seconds: float, *, port: int | None = None, on_ready=None) -> str:
-    packet_filter = f"ip and src host {scope.peer} and dst host {scope.target} and tcp"
+def capture(scope: Scope | None, interface: str, seconds: float, *,
+            targets: set[str] | None = None, port: int | None = None, on_ready=None) -> str:
+    if scope is not None:
+        packet_filter = f"ip and src host {scope.peer} and dst host {scope.target} and tcp"
+    else:
+        if not targets:
+            raise RuntimeError("wired_contact_addresses_unavailable")
+        destinations = " or ".join(f"dst host {ipaddress.IPv4Address(ip)}" for ip in sorted(targets))
+        packet_filter = f"ip and tcp and ({destinations})"
     if port is not None:
         packet_filter += f" and dst port {port}"
-    return _bounded_tcpdump(
+    limit = 1024
+    observed = _bounded_tcpdump(
         ["tcpdump", "-Q", "in", "-p", "-i", interface, "-l", "-nn", "-s0", "-A",
-         "-c", "1024", packet_filter], seconds, on_ready=on_ready,
+         "-c", str(limit), packet_filter], seconds, on_ready=on_ready,
     )
+    if sum(1 for _ in _TCP_PACKET.finditer(observed)) >= limit:
+        raise RuntimeError("wired_contact_capture_saturated")
+    return observed
 
 
 _PROBE_TABLE = "ocpp_wired_probe"
@@ -164,7 +205,7 @@ def _verify_live(receipt: RedirectReceipt) -> None:
 
 def observe_persistent(*, scope: Scope, receipt: RedirectReceipt, data_dir,
                        tcp_seconds: float, connect_timeout: float):
-    index = guard(scope, receipt.interface)
+    index = guard(scope, receipt.interface, redirecting=True)
     config = diagnosis.inspect_configuration(receipt)
     if not config.configured_matches:
         raise RuntimeError("wired_contact_persistent_mismatch")
@@ -184,7 +225,7 @@ def observe_persistent(*, scope: Scope, receipt: RedirectReceipt, data_dir,
         source_ip=scope.peer, destination_filter={scope.target},
         exact_destination_port=receipt.destination_port,
     )
-    guard(scope, receipt.interface, ifindex=index)
+    guard(scope, receipt.interface, ifindex=index, redirecting=True)
     if diagnosis.adaptation_identity(fresh) != diagnosis.adaptation_identity(receipt):
         raise RuntimeError("wired_contact_persistent_mismatch")
     charger_id = first_contact.prove_session(
@@ -194,46 +235,90 @@ def observe_persistent(*, scope: Scope, receipt: RedirectReceipt, data_dir,
     return {"status": "persistent", "chargers": [charger_id]}
 
 
-def attempt(*, scope: Scope, interface: str, listen_port: int, data_dir,
+def _port_occupied(port: int) -> bool:
+    listeners = subprocess.run(
+        ["ss", "-H", "-ltn", "sport", "=", f":{port}"],
+        check=True, text=True, capture_output=True, timeout=5,
+    )
+    return bool(listeners.stdout.strip())
+
+
+def _automatic_endpoint(observed, targets, local_addresses, listen_port):
+    endpoints = Counter()
+    for packet, payload in _tcp_blocks(observed):
+        if not re.match(r" Flags \[S(?:[EW]{1,2})?\],", payload):
+            continue
+        peer, target = packet["src"], packet["dst"]
+        port = int(packet["dst_port"])
+        if (target not in targets or peer in local_addresses or
+                port in {22, 443, listen_port} or not 1 <= port <= 65535):
+            continue
+        try:
+            direct_evidence.select_endpoint("", peer_ip=peer, target_ip=target, listen_port=listen_port)
+        except ValueError:
+            continue
+        endpoints[peer, target, port] += 1
+    if not endpoints:
+        raise RuntimeError("wired_contact_no_attempt")
+    listeners = subprocess.run(["ss", "-H", "-ltn"], check=True, text=True,
+                               capture_output=True, timeout=5)
+    occupied = {line.split()[3].rsplit(":", 1)[-1] for line in listeners.stdout.splitlines()}
+    candidates = [endpoint for endpoint in endpoints if str(endpoint[2]) not in occupied]
+    if len(candidates) > 1:
+        raise RuntimeError("ambiguous_wired_endpoints")
+    if candidates and endpoints[candidates[0]] >= 2:
+        return candidates[0]
+    raise RuntimeError("wired_contact_no_attempt")
+
+
+def attempt(*, scope: Scope | None, interface: str, listen_port: int, data_dir,
             tcp_seconds: float, connect_timeout: float, policy):
     if not (1 <= tcp_seconds <= 30 and 0 < connect_timeout <= 30):
         raise ValueError("invalid_wired_contact_timeout")
-    index = guard(scope, interface)
+    index = interface_index(interface)
+    targets = discover.interface_addresses(interface)
+    if scope is not None:
+        guard(scope, interface, ifindex=index)
+        targets = {scope.target}
+    if not targets:
+        raise RuntimeError("wired_contact_addresses_unavailable")
     watermark = first_contact._event_watermark(data_dir)
-    observed = capture(scope, interface, tcp_seconds)
+    observed = capture(scope, interface, tcp_seconds, targets=targets)
     try:
         direct = discover._websocket_receipt(
-            observed, interface=interface, listen_port=listen_port, source_ip=scope.peer,
-            destination_filter={scope.target}, exact_destination_port=listen_port,
+            observed, interface=interface, listen_port=listen_port,
+            source_ip=scope.peer if scope else None, destination_filter=targets,
+            exact_destination_port=listen_port,
         )
     except ValueError as exc:
         if str(exc) != "no_plaintext_websocket_upgrade":
             raise
     else:
-        guard(scope, interface, ifindex=index)
+        guard(scope or receipt_scope(direct), interface, ifindex=index)
         charger_id = first_contact.prove_session(
-            direct, observed, data_dir, watermark, timeout=connect_timeout, expected_id=scope.charger_id,
+            direct, observed, data_dir, watermark, timeout=connect_timeout,
+            expected_id=scope.charger_id if scope else None, strict_wired=True,
         )
         return discover.DiscoveryResult("connected", charger_id, None, None)
 
-    selected = direct_evidence.select_endpoint(
-        observed, peer_ip=scope.peer, target_ip=scope.target,
-        listen_port=listen_port, window_seconds=math.ceil(tcp_seconds),
-    )
-    if selected is None:
-        raise RuntimeError("wired_contact_no_attempt")
-    port = selected.destination_port
-    if port == 443 or not policy.authorizes(interface):
+    if scope is None:
+        peer, target, port = _automatic_endpoint(observed, targets, discover.host_addresses(), listen_port)
+        scope = Scope(peer, target, None)
+    else:
+        selected = direct_evidence.select_endpoint(
+            observed, peer_ip=scope.peer, target_ip=scope.target,
+            listen_port=listen_port, window_seconds=math.ceil(tcp_seconds),
+        )
+        if selected is None:
+            raise RuntimeError("wired_contact_no_attempt")
+        port = selected.destination_port
+    if port in {22, 443} or not policy.authorizes(interface):
         raise RuntimeError("wired_contact_redirect_disabled")
     candidate = provisional.LocalSynCandidate(interface, scope.peer, scope.target, port, listen_port)
 
     def apply_exact():
-        guard(scope, interface, ifindex=index)
-        listeners = subprocess.run(
-            ["ss", "-H", "-ltn", "sport", "=", f":{port}"],
-            check=True, text=True, capture_output=True, timeout=5,
-        )
-        if listeners.stdout.strip():
+        guard(scope, interface, ifindex=index, redirecting=True)
+        if _port_occupied(port):
             raise RuntimeError("direct_destination_port_in_use")
         _apply_probe(candidate, math.ceil(tcp_seconds + 2 * connect_timeout + 5))
 
@@ -241,10 +326,11 @@ def attempt(*, scope: Scope, interface: str, listen_port: int, data_dir,
         initial_evidence=observed, candidate=candidate, data_dir=data_dir,
         tcp_seconds=tcp_seconds, connect_timeout=connect_timeout,
         apply_exact=apply_exact, remove_exact=remove_probe, expected_id=scope.charger_id,
+        strict_wired=True,
         capture_proof=lambda device, seconds, ready: capture(scope, device, seconds, port=port, on_ready=ready),
     )
     try:
-        guard(scope, interface, ifindex=index)
+        guard(scope, interface, ifindex=index, redirecting=True)
     except BaseException:
         remove_probe()
         raise

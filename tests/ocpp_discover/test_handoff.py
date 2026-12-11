@@ -151,3 +151,19 @@ def test_promote_restores_previous_ruleset_when_discovered_commit_fails(tmp_path
         handoff._promote_persistent_adaptation(tmp_path / "persistent", receipt())
     assert ruleset.read_text() == "previous\n"
     assert not (tmp_path / "persistent" / "discovered.json").exists()
+
+
+def test_promote_rolls_back_files_when_live_activation_fails(tmp_path, monkeypatch):
+    ruleset = tmp_path / "nftables.conf"
+    ruleset.write_text("previous\n")
+    monkeypatch.setattr(handoff.persistence, "DEFAULT_RULESET_PATH", ruleset)
+    monkeypatch.setattr(handoff.persistence, "persist_ruleset", lambda observed: ruleset.write_text("candidate\n"))
+
+    def fail_activation(observed):
+        assert handoff.load_discovered(tmp_path / "persistent") == observed
+        raise RuntimeError("activation_failed")
+
+    with pytest.raises(RuntimeError, match="activation_failed"):
+        handoff._promote_persistent_adaptation(tmp_path / "persistent", receipt(), activate=fail_activation)
+    assert ruleset.read_text() == "previous\n"
+    assert not handoff.discovered_path(tmp_path / "persistent").exists()

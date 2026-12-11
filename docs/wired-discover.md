@@ -1,41 +1,47 @@
 # Discover on shared and routed Ethernet
 
-Use the wired scope on a satellite with ordinary Ethernet DHCP or static
-addressing. Configure the original charger IPv4 address, a stable IPv4 address
-assigned to the satellite's wired interface, and the OCPP charge point ID. The
-scope reserves unused TCP endpoints between that pair of addresses for charger
-first contact. Use it only when no unrelated service is expected to use those
-endpoints. Discover observes the destination port from incoming TCP traffic.
-Replace the example addresses and charge point ID with values for the satellite.
+Enable wired discovery on a satellite with ordinary Ethernet DHCP or static
+addressing. The automatic profile observes incoming traffic to assigned IPv4
+addresses on the configured wired interface. It learns the peer, destination,
+port and OCPP identity from traffic and the active CSMS schema.
 
 ```yaml
 ocpp_discover_interface: eth0
 ocpp_csms_wired_interface: eth0
 ocpp_csms_host: 0.0.0.0
-ocpp_discover_wired_scope: ["10.74.1.2", "10.74.2.2", "CHARGE-POINT-ID"]
+ocpp_discover_wired_auto: true
 ```
 
-The router must deliver packets to the assigned satellite address and preserve
-the originating source address. A directly configured endpoint, an explicit
-route to the existing endpoint address assigned on the satellite, or upstream
-destination forwarding that preserves the original source can provide this.
-Discover cannot see unrelated routed traffic. A next-hop hardware address
-identifies the router. Discover uses the originating IP from the packet,
-the observed WebSocket upgrade and charge point ID, and fresh CSMS evidence
-linked to the observed TCP source port. Do not use a shared source NAT address
-or a proxy as the charger address. The recorded identity does not authenticate
-a source that can impersonate both the configured address and charger ID.
+To narrow eligibility to a known origin, owned address and OCPP identity, also
+set `ocpp_discover_wired_scope: ["10.74.1.2", "10.74.2.2", "CHARGE-POINT-ID"]`.
+An existing configured scope also activates wired mode on its own.
 
-The satellite must already have a return route to the charger via the wired
-interface. With two uplinks, install an independently reviewed route for the
-charger subnet or host through the wired gateway and verify it using
-`ip -4 route get CHARGER_IP from SATELLITE_IP`. Avoid overlapping subnets on
-the other interfaces. Discover does not manage routes or DHCP in wired scope
-mode. Keep the direct pair, duplicate recovery, and dedicated DHCP disabled.
+The router must deliver packets to the assigned satellite address and preserve
+the originating source address. A configured endpoint, an explicit route to
+an endpoint address assigned on the satellite, or upstream destination
+forwarding that preserves the source can provide this. Discover cannot observe
+traffic the router sends elsewhere. A next-hop hardware address identifies the
+router. Discover correlates the original IPv4 source and destination endpoint
+with the WebSocket upgrade, OCPP identity and fresh CSMS evidence linked to the
+observed TCP source port. Known gateway source addresses are rejected. Source
+NAT or proxies using other addresses can be indistinguishable from a direct
+client. Use source-preserving delivery and an explicit scope when origin
+identity matters. Plain OCPP carries no cryptographic proof of charger identity.
+
+The return lookup for the observed peer, sourced from the assigned satellite
+address, must select the wired interface. Check
+`ip -4 route get CHARGER_IP from SATELLITE_IP`. Same-prefix Ethernet and Wi-Fi
+can coexist when the wired address is unique to its interface, neighbor
+resolution delivers it on the wired link, and source-correct routing selects
+the wired return path. Where needed, provision an independently reviewed
+source policy and route in the owning network configuration. Coordinate the
+network configuration with GWay Remote #1015 and PR #1018. Discover leaves
+routes, NetworkManager profiles and DHCP to their owners. Keep direct-cable
+repair and dedicated DHCP disabled in wired mode.
 
 Traffic to the existing WS listener needs no redirect. For an observed
 non-listener endpoint the service checks for conflicting listeners, refuses
-TCP/443 and ambiguous observed ports, and opens a time-limited rule for one
+TCP/22, TCP/443 and ambiguous observed endpoints, and opens a time-limited rule for one
 interface, source, destination and TCP port. Plain HTTP, raw TCP and TLS do
 not establish OCPP proof. Keep WSS on its configured TLS listener with its
 normal certificates and authentication. Wired discovery uses IPv4. The CSMS
@@ -46,7 +52,7 @@ proxy to the satellite's loopback OCPP listener, since a proxy would establish
 its own local connection.
 
 The routed HTTP policy's explicit disable suppresses new probes on all
-non-listener ports in wired scope mode. Remove any existing Discover adaptation
+non-listener ports in wired mode. Remove any existing Discover adaptation
 through the established lifecycle before switching scope or disabling a
 previously persisted redirect. Expiring a probe stops it from admitting new
 TCP connections. Existing conntrack mappings expire with their connections. Prior receipts and owned nftables fragments
@@ -55,19 +61,24 @@ that same endpoint and does not retarget it automatically.
 
 ## Disposable lab
 
-Use a Linux host with unprivileged user, mount and network namespaces, overlayfs,
-iproute2, nftables, tcpdump, a C compiler, and a virtual environment with this
-project installed. Run from the checkout after activating that environment.
+Use a Linux host with user, mount and network namespaces, overlayfs,
+iproute2, nftables, tcpdump, OpenSSL and a C compiler. Install this checkout
+and OCPP Simulator 0.1.0 from source revision
+`eecf3e08306b27a73643d87d0a727c164ded7826` in the same virtual environment.
 
 ```sh
-PYTHONPATH=.:src python scripts/wired_discover_lab.py
+PYTHONPATH=src python scripts/wired_discover_lab.py
 ```
 
-The harness creates its own simulator client, Linux router, satellite and
-secondary uplink. The client speaks OCPP 1.6 over real WebSocket connections
-and checks BootNotification and connector status responses. The lab uses an
-isolated schema directory and mounts. It does not launch a Reports process or
-write any events to production accounting.
+The harness launches the pinned package's `SimulatorChargePoint` from inside
+the simulator namespace. The child command is
+`python scripts/wired_discover_lab.py --simulator 10.74.2.2 8000`.
+The client uses the package's BootNotification and OCPP call methods to verify
+accepted boot and connector status. The lab repeats with the corresponding
+endpoint for each topology and checks the exact sessions in the disposable
+active schema. It reconstructs the live redirect both from the saved boot
+fragment and through the restarted Discover process. No Reports process runs
+in the lab.
 
 ## Future physical acceptance on 001 → router → 004
 

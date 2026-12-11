@@ -101,7 +101,7 @@ def _session_proven(data_dir: str | Path, charger_id: str, source_ip: str,
     return row is not None
 
 
-def prove_session(receipt, capture, data_dir, watermark, *, timeout, poll_interval=0.5, expected_id=None, exact_target=False, require_boot=True):
+def prove_session(receipt, capture, data_dir, watermark, *, timeout, poll_interval=0.5, expected_id=None, exact_target=False, require_boot=True, strict_wired=False):
     """Correlate the captured upgrade with an inbound event from its TCP session."""
     from ocpp_csms.server import charge_point_id_from_path
 
@@ -112,8 +112,9 @@ def prove_session(receipt, capture, data_dir, watermark, *, timeout, poll_interv
     if expected_id is not None and charger_id != expected_id:
         raise RuntimeError("unexpected_wired_charger")
     target = (receipt.destination_ips[0], receipt.destination_port)
-    options = {"target": target} if exact_target or expected_id is not None else {}
-    if expected_id is not None:
+    strict_wired = strict_wired or expected_id is not None
+    options = {"target": target} if exact_target or strict_wired else {}
+    if strict_wired:
         options["require_ocpp"] = True
     deadline = time.monotonic() + timeout
     while charger_id not in core.connected_chargers(data_dir):
@@ -121,10 +122,10 @@ def prove_session(receipt, capture, data_dir, watermark, *, timeout, poll_interv
             raise RuntimeError("charger_connection_timeout")
         time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
     ports = _captured_source_ports(capture, receipt.source_ip, charger_id, **options)
-    if expected_id is not None and len(ports) != 1:
+    if strict_wired and len(ports) != 1:
         raise RuntimeError("ambiguous_wired_sessions")
     deadline = time.monotonic() + timeout
-    proof_options = {"boot_required": True} if expected_id is not None and require_boot else {}
+    proof_options = {"boot_required": True} if strict_wired and require_boot else {}
     while True:
         if _session_proven(data_dir, charger_id, receipt.source_ip, ports, watermark, **proof_options):
             return charger_id
@@ -192,6 +193,7 @@ def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.Lo
         charger_id = prove_session(
             receipt, capture, data_dir, event_watermark, timeout=connect_timeout,
             poll_interval=poll_interval, expected_id=kwargs.get("expected_id"), exact_target=bool(apply_exact),
+            strict_wired=kwargs.get("strict_wired", False),
         )
 
         result = core.DiscoveryResult("connected", charger_id, None, receipt)
