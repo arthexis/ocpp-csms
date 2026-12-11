@@ -310,11 +310,34 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python3 -m pip install --user ansible-core
           sudo apt-get update
-          sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping
+          sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping iputils-ping gcc openssl
 
       - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
         shell: bash
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/deployment/discover_dhcp_zero_state.sh
+
+      - name: Verify wired Discover with the pinned OCPP simulator
+        shell: bash
+        env:
+          SIMULATOR_REVISION: eecf3e08306b27a73643d87d0a727c164ded7826
+        run: |
+          set -euo pipefail
+          lab=$(mktemp -d)
+          trap 'rm -rf "$lab"' EXIT
+          git init --quiet "$lab/simulator"
+          git -C "$lab/simulator" fetch --quiet --depth=1 https://github.com/arthexis/ocpp-simulator.git "$SIMULATOR_REVISION"
+          git -C "$lab/simulator" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$lab/simulator" rev-parse HEAD)" = "$SIMULATOR_REVISION"
+          python3 -m venv "$lab/venv"
+          "$lab/venv/bin/pip" install --no-deps \
+            setuptools==80.9.0 wheel==0.45.1 ocpp==0.26.0 websockets==13.1 \
+            jsonschema==4.23.0 attrs==25.3.0 jsonschema-specifications==2025.4.1 \
+            referencing==0.36.2 rpds-py==0.24.0 typing-extensions==4.13.2
+          "$lab/venv/bin/pip" install --no-build-isolation --no-deps . "$lab/simulator"
+          "$lab/venv/bin/pip" check
+          echo "Simulator source $SIMULATOR_REVISION"
+          "$lab/venv/bin/python" -c 'from importlib.metadata import version; print("ocpp-simulator", version("ocpp-simulator"))'
+          sudo env PYTHONPATH="$PWD/src" "$lab/venv/bin/python" scripts/wired_discover_lab.py
 
       - name: Run real Ansible/systemd fixture on isolated dummy ocppci0
         shell: bash

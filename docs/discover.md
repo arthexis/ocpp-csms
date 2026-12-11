@@ -2,7 +2,7 @@
 
 [Operator handbook](operations.md)
 
-For fixed plaintext endpoints on dedicated Ethernet. Observe before changing networking.
+For fixed plaintext endpoints on dedicated Ethernet, observe before changing networking. See [wired discovery](wired-discover.md) for shared and routed Ethernet.
 
 ## First-response checks
 

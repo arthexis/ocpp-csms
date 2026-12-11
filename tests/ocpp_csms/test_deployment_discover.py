@@ -16,7 +16,7 @@ def _task(name):
 def test_deploy_detects_eth0_without_charger_activity_probe():
     detect = _task("Detect eth0 interface")
     assert "ansible.builtin.stat:" in detect
-    assert "path: /sys/class/net/eth0" in detect
+    assert "ocpp_discover_interface | default('eth0')" in detect
     assert "register: ocpp_eth0" in detect
     assert "when:" not in detect
 
@@ -28,11 +28,10 @@ def test_csms_role_is_unconditional():
     assert "when:" not in task
 
 
-def test_discover_role_requires_eth0_and_uses_same_interface():
+def test_discover_role_requires_the_configured_interface():
     task = _task("Deploy OCPP Discover when eth0 is available")
     assert "ansible.builtin.include_role:" in task
     assert "name: ocpp_discover" in task
-    assert "ocpp_discover_interface: eth0" in task
     assert "when: ocpp_eth0.stat.exists" in task
 
 

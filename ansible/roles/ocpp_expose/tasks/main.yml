@@ -5,7 +5,8 @@
       - ocpp_csms_expose is match('^[a-z0-9]+([.-][a-z0-9]+)*$')
       - "'.' in ocpp_csms_expose"
       - ocpp_expose_upstream_port | int > 0
-    fail_msg: Expose requires a valid FQDN and CSMS upstream port.
+      - (ocpp_csms_wired_interface | default('')) == ''
+    fail_msg: Expose requires a valid FQDN, CSMS upstream port and a public ingress profile.
 
 - name: Verify Basic credentials are configured
   ansible.builtin.command:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import json
 import os
 import sqlite3
@@ -240,7 +241,13 @@ def _rollback_cutover(state_dir: str | Path, old_service: str) -> None:
         raise RuntimeError("; ".join(errors))
 
 
-def _promote_persistent_adaptation(persistent_state_dir: str | Path, receipt: RedirectReceipt, *, ruleset_path: Path | None = None) -> None:
+def _promote_persistent_adaptation(
+    persistent_state_dir: str | Path,
+    receipt: RedirectReceipt,
+    *,
+    ruleset_path: Path | None = None,
+    activate: Callable[[RedirectReceipt], None] | None = None,
+) -> None:
     """Commit a proven live redirect as boot-persistent configuration plus ownership evidence."""
     ruleset_args = {"ruleset_path": ruleset_path} if ruleset_path is not None else {}
     ruleset_path = ruleset_path or persistence.DEFAULT_RULESET_PATH
@@ -252,6 +259,8 @@ def _promote_persistent_adaptation(persistent_state_dir: str | Path, receipt: Re
     try:
         persistence.persist_ruleset(receipt, **ruleset_args)
         persist_discovered(persistent_state_dir, receipt)
+        if activate is not None:
+            activate(receipt)
     except Exception:
         state_path.unlink(missing_ok=True)
         if previous_ruleset is None:

@@ -5,7 +5,7 @@
   tasks:
     - name: Detect eth0 interface
       ansible.builtin.stat:
-        path: /sys/class/net/eth0
+        path: "/sys/class/net/{{ ocpp_discover_interface | default('eth0') }}"
       register: ocpp_eth0
 
     - name: Detect nginx installed before this field bootstrap
@@ -60,8 +60,6 @@
     - name: Deploy OCPP Discover when eth0 is available
       ansible.builtin.include_role:
         name: ocpp_discover
-      vars:
-        ocpp_discover_interface: eth0
       when: ocpp_eth0.stat.exists
 
     # A Unix socket is installed by default; no public endpoint is created.

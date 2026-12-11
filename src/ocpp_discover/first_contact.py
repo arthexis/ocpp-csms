@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import re
 import signal
 import sqlite3
 from pathlib import Path
@@ -42,7 +43,7 @@ def _event_watermark(data_dir: str | Path) -> int:
         return int(row[0]) if row else 0
 
 
-def _captured_source_ports(capture: str, source_ip: str, charger_id: str, *, target: tuple[str, int] | None = None) -> set[int]:
+def _captured_source_ports(capture: str, source_ip: str, charger_id: str, *, target: tuple[str, int] | None = None, require_ocpp: bool = False) -> set[int]:
     """Only ports carrying a matching plaintext WebSocket upgrade qualify."""
     from ocpp_discover.websocket import _tcp_blocks, _GET, _UPGRADE, _CONNECTION
     ports: set[int] = set()
@@ -57,13 +58,17 @@ def _captured_source_ports(capture: str, source_ip: str, charger_id: str, *, tar
             continue
         if "upgrade" not in {part.strip().lower() for part in connection.group("value").split(",")}:
             continue
+        if require_ocpp:
+            protocol = re.search(r"(?im)^Sec-WebSocket-Protocol:[ \t]*([^\r\n]+)", payload)
+            if not protocol or "ocpp1.6" not in {token.strip() for token in protocol[1].split(",")}:
+                continue
         if get.group("path").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] == charger_id:
             ports.add(int(packet.group("src_port")))
     return ports
 
 
 def _session_proven(data_dir: str | Path, charger_id: str, source_ip: str,
-                    source_ports: set[int], watermark: int) -> bool:
+                    source_ports: set[int], watermark: int, *, boot_required: bool = False) -> bool:
     """Require inbound evidence linked to the exact observed TCP peer session."""
     if not source_ports:
         return False
@@ -79,19 +84,54 @@ def _session_proven(data_dir: str | Path, charger_id: str, source_ip: str,
             ).fetchone()[0]
             if duplicates != 1:
                 return False
+            boot_filter = "AND e.action = 'BootNotification'" if boot_required else ""
             row = connection.execute(
                 """SELECT 1 FROM events AS e
                    JOIN discovery_event_sessions AS x ON x.event_id = e.id
                    JOIN discovery_sessions AS s ON s.session_id = x.session_id
                    WHERE e.id > ? AND e.direction = 'in'
+                     %s
                      AND e.charger_id = ? AND s.charger_id = ?
                      AND s.remote_ip = ? AND s.remote_port IN (%s)
-                   LIMIT 1""" % ",".join("?" for _ in source_ports),
+                   LIMIT 1""" % (boot_filter, ",".join("?" for _ in source_ports)),
                 (watermark, charger_id, charger_id, source_ip, *sorted(source_ports)),
             ).fetchone()
         except sqlite3.OperationalError:
             return False  # Legacy databases cannot prove session identity.
     return row is not None
+
+
+def prove_session(receipt, capture, data_dir, watermark, *, timeout, poll_interval=0.5, expected_id=None, exact_target=False, require_boot=True, strict_wired=False):
+    """Correlate the captured upgrade with an inbound event from its TCP session."""
+    from ocpp_csms.server import charge_point_id_from_path
+
+    identities = {charge_point_id_from_path(request.path) for request in receipt.requests}
+    if len(identities) != 1 or not all(identities):
+        raise RuntimeError("ambiguous_charger_identity")
+    charger_id = next(iter(identities))
+    if expected_id is not None and charger_id != expected_id:
+        raise RuntimeError("unexpected_wired_charger")
+    target = (receipt.destination_ips[0], receipt.destination_port)
+    strict_wired = strict_wired or expected_id is not None
+    options = {"target": target} if exact_target or strict_wired else {}
+    if strict_wired:
+        options["require_ocpp"] = True
+    deadline = time.monotonic() + timeout
+    while charger_id not in core.connected_chargers(data_dir):
+        if time.monotonic() >= deadline:
+            raise RuntimeError("charger_connection_timeout")
+        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+    ports = _captured_source_ports(capture, receipt.source_ip, charger_id, **options)
+    if strict_wired and len(ports) != 1:
+        raise RuntimeError("ambiguous_wired_sessions")
+    deadline = time.monotonic() + timeout
+    proof_options = {"boot_required": True} if strict_wired and require_boot else {}
+    while True:
+        if _session_proven(data_dir, charger_id, receipt.source_ip, ports, watermark, **proof_options):
+            return charger_id
+        if time.monotonic() >= deadline:
+            raise RuntimeError("websocket_session_unproven")
+        time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
 
 
 def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.LocalSynCandidate, **kwargs):
@@ -113,18 +153,26 @@ def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.Lo
     applied = False
     try:
         apply_exact = kwargs.get("apply_exact")
-        if apply_exact is not None:
-            apply_exact()
-        elif candidate.destination_port == 80:
-            provisional.apply(candidate, routed_http_authorization=kwargs.get("routed_http_authorization"))
-        else:
-            provisional.apply(candidate)
-        applied = True
-        # The SYN that justified the provisional rule was already rejected by the host.
-        # Keep capture open for one configured reconnect window plus the ordinary TCP
-        # observation window so the charger's next retry can expose its WebSocket identity.
+
+        def install():
+            nonlocal applied
+            if apply_exact is not None:
+                apply_exact()
+            elif candidate.destination_port == 80:
+                provisional.apply(candidate, routed_http_authorization=kwargs.get("routed_http_authorization"))
+            else:
+                provisional.apply(candidate)
+            applied = True
+
+        # The initiating SYN was already rejected. Capture the next attempt,
+        # starting the scoped capture before the rule can admit a fast retry.
         proof_seconds = max(tcp_seconds, connect_timeout + tcp_seconds)
-        capture = core.capture_passive_tcp(candidate.interface, proof_seconds)
+        capture_proof = kwargs.get("capture_proof")
+        if capture_proof is not None:
+            capture = capture_proof(candidate.interface, proof_seconds, install)
+        else:
+            install()
+            capture = core.capture_passive_tcp(candidate.interface, proof_seconds)
         try:
             receipt = core._websocket_receipt(
                 capture, interface=candidate.interface, listen_port=candidate.listen_port,
@@ -142,32 +190,17 @@ def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.Lo
         if not provisional.matches(candidate, receipt):
             raise RuntimeError("provisional_redirect_evidence_mismatch")
 
-        # Never select the first connected charger: an unrelated existing
-        # connection must not hide the identity actually observed on the wire.
-        expected_ids = {request.path.rstrip("/").rsplit("/", 1)[-1] for request in receipt.requests}
-        if len(expected_ids) != 1 or not all(expected_ids):
-            raise RuntimeError("ambiguous_charger_identity")
-        charger_id = next(iter(expected_ids))
-        deadline = time.monotonic() + connect_timeout
-        while charger_id not in core.connected_chargers(data_dir):
-            if __import__("time").monotonic() >= deadline:
-                raise RuntimeError("charger_connection_timeout")
-            __import__("time").sleep(min(poll_interval, max(0.0, deadline - __import__("time").monotonic())))
-        source_ports = _captured_source_ports(
-            capture, candidate.source_ip, charger_id,
-            **({"target": (candidate.destination_ip, candidate.destination_port)} if apply_exact else {}),
+        charger_id = prove_session(
+            receipt, capture, data_dir, event_watermark, timeout=connect_timeout,
+            poll_interval=poll_interval, expected_id=kwargs.get("expected_id"), exact_target=bool(apply_exact),
+            strict_wired=kwargs.get("strict_wired", False),
         )
-        deadline = time.monotonic() + connect_timeout
-        while not _session_proven(data_dir, charger_id, candidate.source_ip, source_ports, event_watermark):
-            if time.monotonic() >= deadline:
-                raise RuntimeError("websocket_session_unproven")
-            time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
 
         result = core.DiscoveryResult("connected", charger_id, None, receipt)
         return ProvenDiscoveryResult(charger_id, receipt, result)
     except BaseException:
         if applied:
-            provisional.remove()
+            kwargs.get("remove_exact", provisional.remove)()
         raise
     finally:
         if previous_sigterm is not None:

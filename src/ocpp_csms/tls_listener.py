@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import websockets
-from ocpp_csms import tls_config
+from ocpp_csms import tls_config, wired_listener
 
 LOGGER = logging.getLogger(__name__)
 
@@ -63,10 +63,11 @@ class TLSListener:
             "error": self.error,
         }
 
-    async def start(self, handler: Callable[..., Any], *, host: str, ws_port: int, subprotocol: str, process_request=None) -> bool:
+    async def start(self, handler: Callable[..., Any], *, host: str, ws_port: int, subprotocol: str, process_request=None, interface=None) -> bool:
         self._handler, self._host = handler, host
         self._ws_port, self._subprotocol = ws_port, subprotocol
         self._process_request = process_request
+        self._interface = interface
         async with self._lock:
             try:
                 config = tls_config.read_config(self.config_path)
@@ -103,8 +104,10 @@ class TLSListener:
             if self._handler is None:
                 raise RuntimeError("tls_server_not_running")
             # Make before break: bind new listener before retiring the old.
-            new_server = await websockets.serve(
+            serve = wired_listener.serve if self._interface else websockets.serve
+            new_server = await serve(
                 self._handler, self._host, config.port,
+                **({"interface": self._interface} if self._interface else {}),
                 ssl=fresh_context, subprotocols=[self._subprotocol],
                 process_request=self._process_request,
             )
