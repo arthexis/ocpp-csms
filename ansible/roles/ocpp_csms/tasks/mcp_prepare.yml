@@ -75,21 +75,25 @@
   ansible.builtin.set_fact:
     ocpp_csms_mcp_restore_safe: "{{ (ocpp_csms_mcp_previous_check.rc | default(1)) == 0 }}"
 
+- name: Require explicit deployment pin to select enabled read-only registration
+  ansible.builtin.assert:
+    that:
+      - (ocpp_csms_mcp_deployment_checkout is none) == (ocpp_csms_mcp_deployment_revision is none)
+      - ocpp_csms_mcp_deployment_checkout is none or
+        ((ocpp_csms_mcp_effective_enabled | bool) and not (ocpp_csms_mcp_effective_execute | bool))
+
 - name: Validate candidate provider before service handoff
   ansible.builtin.command:
-    argv:
-      - "{{ ocpp_csms_release_venv }}/bin/python"
-      - -m
-      - ocpp_csms.mcp_manifest
-      - render
-      - --executable
-      - "{{ ocpp_csms_mcp_release_command }}"
-      - --revision
-      - "{{ ocpp_csms_mcp_revision.stdout }}"
-      - --data-dir
-      - "{{ ocpp_csms_service_data_dir }}"
-      - --mode
-      - "{{ 'execute' if ocpp_csms_mcp_effective_execute | bool else 'read' }}"
+    argv: >-
+      {{ [ocpp_csms_release_venv + '/bin/python', '-m', 'ocpp_csms.mcp_manifest',
+          'render', '--executable', ocpp_csms_mcp_release_command,
+          '--revision', ocpp_csms_mcp_revision.stdout, '--data-dir', ocpp_csms_service_data_dir,
+          '--mode', ('execute' if ocpp_csms_mcp_effective_execute | bool else 'read')]
+         + (['--deployment-checkout', ocpp_csms_mcp_deployment_checkout,
+             '--deployment-revision', ocpp_csms_mcp_deployment_revision]
+            if ocpp_csms_mcp_deployment_checkout is not none else
+            (['--retain-deployment'] if ocpp_csms_mcp_restore_safe | bool else [])) }}
+    stdin: "{{ (ocpp_csms_mcp_previous.content | b64decode) if ocpp_csms_mcp_existing.stat.exists | default(false) else '' }}"
   register: ocpp_csms_mcp_candidate
   changed_when: false
   when: ocpp_csms_mcp_effective_enabled | bool
@@ -112,4 +116,4 @@
     group: root
     mode: "0644"
     unsafe_writes: false
-  when: ocpp_csms_mcp_enabled is not none or ocpp_csms_mcp_execute is not none
+  when: ocpp_csms_mcp_enabled is not none or ocpp_csms_mcp_execute is not none or (ocpp_csms_mcp_default_read | bool and not (ocpp_csms_mcp_policy_stat.stat.exists | default(false)))
