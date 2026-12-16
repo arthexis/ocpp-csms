@@ -127,3 +127,16 @@ def test_explicit_declaration_is_host_bound_and_preserved(release, monkeypatch):
     (target / "untracked").write_text("dirty")
     with pytest.raises(ValueError, match="cleanliness"):
         module.deployment_declaration(str(target), pin)
+
+
+def test_render_reports_group_writable_executable_without_paths(release, monkeypatch, capsys):
+    import sys
+    from ocpp_csms import mcp_manifest as module
+    revision, exe, _, data = release
+    exe.chmod(0o775)
+    monkeypatch.setattr(sys, "argv", ["mcp_manifest", "render", "--executable", str(exe),
+                                     "--revision", revision, "--data-dir", str(data), "--mode", "read"])
+    assert module.main() == 1
+    result = capsys.readouterr()
+    assert result.err == "unsafe_provider_executable\n"
+    assert not result.out

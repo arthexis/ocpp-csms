@@ -170,7 +170,18 @@ def main():
         else:
             verify_writer(args.service, args.executable)
             probe(args.data_dir, args.mode)
-    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        # Emit fixed diagnostics only, never arbitrary exception text or paths.
+        reasons = {
+            "unsafe provider executable": "unsafe_provider_executable",
+            "unsafe deployment path": "unsafe_deployment_path",
+            "deployment checkout revision or cleanliness mismatch": "deployment_checkout_mismatch",
+            "deployment checkout origin mismatch": "deployment_origin_mismatch",
+            "deployment not authorized for this host": "deployment_host_denied",
+            "release revision mismatch": "release_revision_mismatch",
+        }
+        reason = reasons.get(str(exc), "provider_validation_failed") if type(exc) is ValueError else "provider_validation_failed"
+        print(reason, file=sys.stderr)
         return 1
     return 0
 

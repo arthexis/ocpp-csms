@@ -8,6 +8,10 @@ if [ "$(id -u)" -eq 0 ]; then
     exit 1
 fi
 
+# The release and MCP executable must not inherit a group-writable caller umask.
+# Private state below continues to use its own stricter umask.
+umask 022
+
 # Serialize all canonical owner deployments and retention operations.
 # Keep the descriptor open while Ansible (or prune) runs; do not unlink the lock.
 state_dir="$HOME/.local/state/ocpp-csms"

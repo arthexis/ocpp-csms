@@ -20,6 +20,7 @@ assert m["source_id"] == "ocpp"
 assert m["revision"] == subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 exe = pathlib.Path(sys.argv[2], "current").resolve() / "venv/bin/ocpp-csms-mcp"
 assert m["executable"] == str(exe) and not exe.is_symlink()
+assert exe.stat().st_mode & 0o022 == 0
 assert m["argv"] == [str(exe), "--data-dir", m["argv"][2]]
 unit = subprocess.check_output(["systemctl","show","ocpp-csms.service","-p","ExecStart","--value"], text=True)
 assert "--data-dir " + m["argv"][2] in unit
