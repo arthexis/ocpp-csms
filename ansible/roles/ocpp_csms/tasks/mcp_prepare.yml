@@ -116,4 +116,6 @@
     group: root
     mode: "0644"
     unsafe_writes: false
-  when: ocpp_csms_mcp_enabled is not none or ocpp_csms_mcp_execute is not none or (ocpp_csms_mcp_default_read | bool and not (ocpp_csms_mcp_policy_stat.stat.exists | default(false)))
+  when: >-
+    ocpp_csms_mcp_enabled is not none or ocpp_csms_mcp_execute is not none or
+    (ocpp_csms_mcp_default_read | bool and not (ocpp_csms_mcp_policy_stat.stat.exists | default(false)))
