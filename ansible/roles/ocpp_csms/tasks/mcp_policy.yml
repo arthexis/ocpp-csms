@@ -29,11 +29,12 @@
     ocpp_csms_mcp_saved: >-
       {{ (ocpp_csms_mcp_policy_bytes.content | b64decode | from_json)
          if ocpp_csms_mcp_policy_stat.stat.exists | default(false)
-         else {'enabled': false, 'execute': false} }}
+         else {'enabled': ocpp_csms_mcp_default_read | bool, 'execute': false} }}
 
 - name: Validate persisted policy and explicit requests
   ansible.builtin.assert:
     that:
+      - ocpp_csms_mcp_default_read | string | lower in ['true', 'false']
       - ocpp_csms_mcp_saved is mapping
       - ocpp_csms_mcp_saved.keys() | list | sort == ['enabled', 'execute']
       - ocpp_csms_mcp_saved.enabled is boolean
