@@ -1,4 +1,5 @@
 import hashlib
+import fcntl
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -52,3 +53,43 @@ def test_non_wal_and_unsafe_destination_rejected(tmp_path):
     assert not (stage/"snapshot.db").exists()
     with pytest.raises(ValueError):
         backup.snapshot_evidence(store.data_dir,stage/"snapshot.db",timeout=0)
+
+
+def test_active_handoff_lock_is_held_until_publication(tmp_path, monkeypatch):
+    storage = tmp_path/"storage"
+    active = storage/"schemas"/str(backup.CURRENT_SCHEMA_VERSION)
+    store = EventStore(active)
+    stage = tmp_path/"stage"
+    stage.mkdir(mode=0o700)
+    lock = tmp_path/"deploy.lock"
+    lock.touch(mode=0o600)
+    monkeypatch.setattr(backup,"_owner_deploy_lock",lambda:lock)
+    def live(**kwargs):
+        with lock.open("r+") as stream:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return store.data_dir
+    monkeypatch.setattr(backup,"active_storage",live)
+    proof = backup.snapshot_active_evidence(storage,stage/"snapshot.db")
+    assert proof["active_schema_handoff_verified"]
+    assert not proof["noncooperating_cutover_excluded"] and not proof["backup_admitted"]
+    with lock.open("r+") as stream:
+        fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            backup.snapshot_active_evidence(storage,stage/"second.db")
+    assert not (stage/"second.db").exists()
+
+
+def test_changed_active_schema_never_publishes(tmp_path, monkeypatch):
+    store = EventStore(tmp_path/"source")
+    stage = tmp_path/"stage"
+    stage.mkdir(mode=0o700)
+    lock = tmp_path/"deploy.lock"
+    lock.touch(mode=0o600)
+    monkeypatch.setattr(backup,"_owner_deploy_lock",lambda:lock)
+    values = iter([store.data_dir,tmp_path/"different"])
+    monkeypatch.setattr(backup,"active_storage",lambda **kwargs:next(values))
+    with pytest.raises(ValueError,match="active schema changed"):
+        backup.snapshot_active_evidence(tmp_path,stage/"snapshot.db")
+    assert not (stage/"snapshot.db").exists()
+    assert list(stage.iterdir()) == []
