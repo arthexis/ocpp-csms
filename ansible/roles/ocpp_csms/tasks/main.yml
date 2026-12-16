@@ -236,6 +236,7 @@
   ansible.builtin.pip:
     name: "{{ ocpp_csms_build_requirements }}"
     virtualenv: "{{ ocpp_csms_build_venv }}"
+    umask: "0022"
   when: not ocpp_csms_release_ready.stat.exists
 
 - name: Verify reusable build environment can build wheels
@@ -267,6 +268,7 @@
   ansible.builtin.pip:
     name: "{{ ocpp_csms_runtime_dependencies }}"
     virtualenv: "{{ ocpp_csms_dependency_venv }}"
+    umask: "0022"
   when: not ocpp_csms_release_ready.stat.exists
 
 - name: Verify reusable runtime dependencies
@@ -357,6 +359,7 @@
       - "pytest-asyncio>=0.23,<2"
       - "pytest-xdist>=3,<4"
     virtualenv: "{{ ocpp_csms_release_venv }}"
+    umask: "0022"
   when:
     - not ocpp_csms_release_ready.stat.exists
     - ocpp_csms_dev | bool
@@ -365,6 +368,7 @@
   ansible.builtin.pip:
     name: "{{ ocpp_csms_built_application_wheels.files[0].path }}"
     virtualenv: "{{ ocpp_csms_release_venv }}"
+    umask: "0022"
     extra_args: "--no-index --no-deps"
   when:
     - not ocpp_csms_release_ready.stat.exists
