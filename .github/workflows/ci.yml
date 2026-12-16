@@ -90,32 +90,41 @@ jobs:
             image: python:3.11-bookworm
           - platform: Debian 13 / Python 3.13
             image: python:3.13-trixie
-    container:
-      image: ${{ matrix.image }}
-
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Install
-        run: python -m pip install -e ".[dev]"
-
-      - name: Installed command smoke
-        if: matrix.suite == 'CSMS tests'
+      - name: Acquire official Python image anonymously and run unchanged suite
+        shell: bash
+        env:
+          IMAGE: ${{ matrix.image }}
+          SUITE: ${{ matrix.suite }}
         run: |
-          ocpp-csms --help >/dev/null
-          ocpp-discover --help >/dev/null
+          set -euo pipefail
+          export DOCKER_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+          printf '{}\n' > "$DOCKER_CONFIG/config.json"
+          docker pull "docker.io/library/$IMAGE"
+          image="$(docker image inspect --format '{{index .RepoDigests 0}}' "docker.io/library/$IMAGE")"
+          [[ "$image" == python@sha256:* || "$image" == docker.io/library/python@sha256:* ]]
+          docker run --pull=never --rm --volume "$PWD:/workspace" --workdir /workspace \
+            --env SUITE --env CI=true "$image" bash -ec '
+              python -m pip install -e ".[dev]"
+              case "$SUITE" in
+                "CSMS tests")
+                  ocpp-csms --help >/dev/null
+                  ocpp-discover --help >/dev/null
+                  timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ocpp_discover --ignore=tests/ansible
+                  ;;
+                "Discover tests")
+                  timeout --signal=TERM --kill-after=10s 300s python -m pytest -vv tests/ocpp_discover
+                  ;;
+                *) exit 2 ;;
+              esac
+            '
 
-      - name: CSMS tests
-        if: matrix.suite == 'CSMS tests'
-        run: timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ocpp_discover --ignore=tests/ansible
-
-      - name: Discover tests
-        if: matrix.suite == 'Discover tests'
-        run: timeout --signal=TERM --kill-after=10s 300s python -m pytest -vv tests/ocpp_discover
-
-
-  
   ubuntu:
     name: Ubuntu 24.04 / Python 3.13 / ${{ matrix.suite }}
     timeout-minutes: 10
