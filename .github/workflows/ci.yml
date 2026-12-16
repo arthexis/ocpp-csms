@@ -109,7 +109,7 @@ jobs:
           docker pull "docker.io/library/$IMAGE"
           image="$(docker image inspect --format '{{index .RepoDigests 0}}' "docker.io/library/$IMAGE")"
           [[ "$image" == python@sha256:* || "$image" == docker.io/library/python@sha256:* ]]
-          docker run --pull=never --rm --volume "$PWD:/workspace" --workdir /workspace \
+          docker run --pull=never --rm --volume "$PWD:/workspace/ocpp-csms" --workdir /workspace/ocpp-csms \
             --env SUITE --env CI=true "$image" bash -ec '
               python -m pip install -e ".[dev]"
               case "$SUITE" in
