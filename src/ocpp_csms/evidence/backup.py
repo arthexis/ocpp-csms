@@ -1,8 +1,11 @@
 """Owner-side bounded, read-only WAL snapshot of one CSMS evidence database.
 
 No service control, writer gate, session suspension or customer identifiers in
-receipts. Caller must separately establish active schema identity and prevent
-schema handoff for the entire capture; this is not node-wide backup admission.
+receipts. Caller must establish active schema identity and prevent incompatible schema
+handoff for the capture. Compatible charging writers may continue under WAL
+snapshot semantics; open transactions alone do not invalidate the captured DB.
+This is single-resource consistency, not a coupled-store or node-wide backup
+admission proof.
 """
 from contextlib import closing
 import hashlib
