@@ -6,6 +6,8 @@ schema handoff for the entire capture; this is not node-wide backup admission.
 """
 from contextlib import closing
 import hashlib
+import fcntl
+import pwd
 import os
 from pathlib import Path
 import sqlite3
@@ -13,6 +15,7 @@ import stat
 import tempfile
 import time
 
+from ocpp_csms.active_storage import active_storage
 from ocpp_csms.schema import CURRENT_SCHEMA_VERSION, DATABASE_FILENAME
 
 
@@ -88,3 +91,61 @@ def snapshot_evidence(data_dir, destination, *, timeout=10):
             "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
             "single_database_consistent":True,"writer_admission_frozen":False,
             "active_schema_handoff_verified":False,"backup_admitted":False}
+
+
+def _owner_deploy_lock():
+    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    return home / ".local/state/ocpp-csms/deploy.lock"
+
+
+def snapshot_active_evidence(storage_root, destination, *, timeout=10):
+    """Hold the canonical owner deploy/prune lock across active-schema capture.
+
+    This covers the canonical cooperating shell installer, not arbitrary
+    service-manager or direct Ansible actions. Never stop the service.
+    """
+    destination = Path(destination)
+    parent = destination.parent.lstat()
+    if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+        raise ValueError("private staging required")
+    if os.path.lexists(destination):
+        raise FileExistsError("snapshot destination already exists")
+    lock = _owner_deploy_lock()
+    if lock.parent.resolve(strict=True) != lock.parent:
+        raise ValueError("unsafe owner lock path")
+    fd = os.open(lock, os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("unsafe owner deploy lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        def check_lock():
+            named = lock.lstat()
+            if (named.st_dev,named.st_ino)!=(info.st_dev,info.st_ino):
+                raise ValueError("owner lock replaced")
+        check_lock()
+        before = active_storage(storage_root=storage_root)
+        if before is None:
+            raise ValueError("active schema unavailable")
+        with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".active-schema-") as tmp:
+            stage = Path(tmp)/"snapshot.db"
+            proof = snapshot_evidence(before,stage,timeout=timeout)
+            check_lock()
+            if active_storage(storage_root=storage_root) != before:
+                raise ValueError("active schema changed during snapshot")
+            if any(os.path.lexists(str(destination)+s) for s in ("-wal","-shm","-journal")):
+                raise ValueError("unsafe snapshot destination sidecar")
+            os.link(stage,destination,follow_symlinks=False)
+            stage.unlink()
+            parentfd = os.open(destination.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                os.fsync(parentfd)
+            finally:
+                os.close(parentfd)
+        return {**proof,"canonical_deploy_lock_held_during_capture":True,
+                "active_schema_rechecked":True,"active_schema_handoff_verified":True,
+                "noncooperating_cutover_excluded":False,"backup_admitted":False}
+    finally:
+        os.close(fd)
