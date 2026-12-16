@@ -71,3 +71,27 @@ configuration. Do not use this path to convert an existing execute
 registration or to repair unexpectedly mutable release files. Preserve the
 original provider and policy state before any rollout; reversal of a fresh
 registration changes only those two root-owned files, not the writer.
+
+
+## Managed satellite profile and explicit gway-003 deployment declaration
+
+The owner profile can set `ocpp_csms_mcp_default_read=true`. This applies
+only when the trusted durable MCP policy is absent; an existing explicit
+disable or execute selection is preserved. Standalone defaults are unchanged.
+
+For the specifically approved gway-003 only, the local installation owner
+may stage a clean, reviewed exact-SHA checkout at
+`~/.local/share/ocpp-csms/checkouts/<full-sha>` from the canonical HTTPS
+origin. Pass both `ocpp_csms_mcp_deployment_checkout` and
+`ocpp_csms_mcp_deployment_revision` to the normal owner Ansible installer
+while read-only registration is enabled. The existing root-owned manifest
+publication and writer validation also publish the fixed broker recipe.
+A valid existing declaration is retained on ordinary successful deployments;
+if withdrawn during a failed cutover, explicitly reconcile it from the
+reviewed pin using the owner path. Never delete a referenced checkout.
+The runner accepts no arguments, verifies host, pin and clean checkout,
+and uses the normal installer with wired-auto on eth0 and DHCP disabled.
+It requires existing noninteractive owner sudo; if unavailable, the broker
+fails closed. Publication is not a new sudo grant. Perform the initial
+owner installation from the local console if required. Do not use generic
+remote execution to bypass the owner privilege boundary.

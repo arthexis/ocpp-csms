@@ -7,11 +7,57 @@ import os
 from pathlib import Path
 import re
 import stat
+import socket
+import pwd
 import subprocess
 import sys
 
 
-def manifest(executable: str, revision: str, data_dir: str, mode: str) -> dict:
+def deployment_declaration(checkout: str, revision: str) -> dict:
+    """Validate the explicitly selected local owner's gway-003 recipe."""
+    if socket.gethostname().split(".", 1)[0] != "gway-003":
+        raise ValueError("deployment not authorized for this host")
+    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("invalid deployment revision")
+    expected = home / ".local/share/ocpp-csms/checkouts" / revision
+    path = Path(checkout)
+    if path != expected or path.resolve(strict=True) != path:
+        raise ValueError("invalid deployment checkout")
+    runner = path / "broker-deploy.sh"
+    for item in (path, runner, *(p for p in path.parents if p == home or home in p.parents)):
+        info = item.lstat()
+        if item.is_symlink() or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+            raise ValueError("unsafe deployment path")
+    if not path.is_dir() or not runner.is_file() or not runner.stat().st_mode & 0o111:
+        raise ValueError("invalid deployment runner")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(path), *args], check=True,
+                              capture_output=True, text=True, timeout=15).stdout.strip()
+
+    if git("rev-parse", "--verify", "HEAD") != revision or git("status", "--porcelain", "--untracked-files=all"):
+        raise ValueError("deployment checkout revision or cleanliness mismatch")
+    if git("config", "--get", "remote.origin.url") != "https://github.com/arthexis/ocpp-csms.git":
+        raise ValueError("deployment checkout origin mismatch")
+    return {"schema": 1, "checkout": str(path), "runner": str(runner), "revision": revision}
+
+
+def retained_declaration(previous: dict) -> dict | None:
+    if type(previous) is not dict:
+        raise ValueError("invalid previous registration")
+    if "deployment" not in previous:
+        return None
+    candidate = previous["deployment"]
+    if type(candidate) is not dict or set(candidate) != {"schema", "checkout", "runner", "revision"}:
+        raise ValueError("invalid previous deployment declaration")
+    if candidate != deployment_declaration(candidate["checkout"], candidate["revision"]):
+        raise ValueError("invalid previous deployment declaration")
+    return candidate
+
+
+def manifest(executable: str, revision: str, data_dir: str, mode: str,
+             deployment: dict | None = None) -> dict:
     path = Path(executable)
     data = Path(data_dir)
     if (not path.is_absolute() or str(path) != executable or ".." in path.parts
@@ -29,6 +75,10 @@ def manifest(executable: str, revision: str, data_dir: str, mode: str) -> dict:
     if mode == "execute":
         argv.append("--enable-execute")
     result = {"source_id": "ocpp", "revision": revision, "executable": executable, "argv": argv}
+    if deployment is not None:
+        if mode != "read":
+            raise ValueError("deployment declaration requires read-only provider")
+        result["deployment"] = deployment
     if len(json.dumps(result).encode()) > 8192:
         raise ValueError("oversized provider manifest")
     return result
@@ -44,7 +94,7 @@ def check_previous(previous: dict, current: Path, data_dir: str, max_mode: str =
     mode = "execute" if previous.get("argv", [])[-1:] == ["--enable-execute"] else "read"
     if mode == "execute" and max_mode != "execute":
         raise ValueError("previous execution exceeds requested policy")
-    if previous != manifest(exe, revision, data_dir, mode):
+    if previous != manifest(exe, revision, data_dir, mode, retained_declaration(previous)):
         raise ValueError("previous provider does not match writer")
 
 
@@ -84,6 +134,9 @@ def main():
     render.add_argument("--revision", required=True)
     render.add_argument("--data-dir", required=True)
     render.add_argument("--mode", choices=("read", "execute"), required=True)
+    render.add_argument("--deployment-checkout")
+    render.add_argument("--deployment-revision")
+    render.add_argument("--retain-deployment", action="store_true")
     prior = subs.add_parser("check-previous")
     prior.add_argument("--current", type=Path, required=True)
     prior.add_argument("--data-dir", required=True)
@@ -97,7 +150,17 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "render":
-            print(json.dumps(manifest(args.executable, args.revision, args.data_dir, args.mode), sort_keys=True))
+            if bool(args.deployment_checkout) != bool(args.deployment_revision):
+                raise ValueError("deployment checkout and revision must be supplied together")
+            declaration = None
+            if args.deployment_checkout:
+                declaration = deployment_declaration(args.deployment_checkout, args.deployment_revision)
+            elif args.retain_deployment:
+                raw = sys.stdin.read(8193)
+                if len(raw) > 8192:
+                    raise ValueError("oversized provider manifest")
+                declaration = retained_declaration(json.loads(raw))
+            print(json.dumps(manifest(args.executable, args.revision, args.data_dir, args.mode, declaration), sort_keys=True))
         elif args.command == "check-previous":
             raw = sys.stdin.read(8193)
             if len(raw) > 8192:
@@ -107,7 +170,18 @@ def main():
         else:
             verify_writer(args.service, args.executable)
             probe(args.data_dir, args.mode)
-    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError):
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
+        # Emit fixed diagnostics only, never arbitrary exception text or paths.
+        reasons = {
+            "unsafe provider executable": "unsafe_provider_executable",
+            "unsafe deployment path": "unsafe_deployment_path",
+            "deployment checkout revision or cleanliness mismatch": "deployment_checkout_mismatch",
+            "deployment checkout origin mismatch": "deployment_origin_mismatch",
+            "deployment not authorized for this host": "deployment_host_denied",
+            "release revision mismatch": "release_revision_mismatch",
+        }
+        reason = reasons.get(str(exc), "provider_validation_failed") if type(exc) is ValueError else "provider_validation_failed"
+        print(reason, file=sys.stderr)
         return 1
     return 0
 

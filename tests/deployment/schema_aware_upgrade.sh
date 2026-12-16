@@ -55,7 +55,8 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
   old_identity="$(stat -c '%d:%i:%s' "$old_db")"
   old_hash="$(sha256sum "$old_db" | cut -d' ' -f1)"
-  ./deploy.sh
+  (umask 0002; ./deploy.sh)
+  test "$(stat -c %a "$HOME/.local/share/ocpp-csms/current/venv/bin/ocpp-csms-mcp")" = 755
   # Read-only Stage A integration of the installed writer and rendered Discover unit.
   python3 tests/deployment/discover_storage_contract.py
   test -f "$new_db"
@@ -154,7 +155,8 @@ stable["events"] = [{k: value for k, value in event.items() if k != "direction"}
 print(json.dumps(stable, sort_keys=True))
 PY
 )"
-./deploy.sh
+(umask 0002; ./deploy.sh)
+test "$(stat -c %a "$HOME/.local/share/ocpp-csms/current/venv/bin/ocpp-csms-mcp")" = 755
 test "$(stat -c '%d:%i' "$db")" = "$old_inode"
 new_release="$(readlink -f "$HOME/.local/share/ocpp-csms/current")"
 test "$new_release" != "$old_release" || { echo "::error::candidate release did not replace base"; exit 1; }

@@ -78,6 +78,10 @@ ocpp_csms_listener_timeout: 10
 
 # Registration is opt-in; the console script ships in every immutable wheel.
 ocpp_csms_mcp_enabled: null
+# Opt-in profile default applies only in the absence of a saved policy.
+ocpp_csms_mcp_default_read: false
+ocpp_csms_mcp_deployment_checkout: null
+ocpp_csms_mcp_deployment_revision: null
 ocpp_csms_mcp_execute: null
 ocpp_csms_mcp_policy_path: /etc/ocpp-csms-mcp-policy.json
 ocpp_csms_mcp_manifest_dir: /etc/gway-mcp-providers
