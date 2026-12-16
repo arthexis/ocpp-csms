@@ -1,0 +1,95 @@
+import hashlib
+import fcntl
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from ocpp_csms.evidence.store import EventStore
+from ocpp_csms.evidence import backup
+
+
+def test_snapshot_is_consistent_and_writers_continue(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    payload = {"connector_id":1,"id_tag":"fixture","meter_start":0,
+               "timestamp":"2026-12-16T00:00:00Z"}
+    tx = store.commit_start("fixture",payload)
+    original = backup.sqlite3.connect
+    triggered = False
+    # Inject a real concurrent writer after the source read transaction is
+    # pinned, before backup opens the target. No service or charger is used.
+    def connect(path,*args,**kwargs):
+        nonlocal triggered
+        if isinstance(path,Path) and path.name == "evidence.sqlite3" and not triggered:
+            triggered = True
+            store.commit_transaction_evidence("fixture","StopTransaction",{
+                "transaction_id":tx,"meter_stop":100,"timestamp":"2026-12-16T00:01:00Z"})
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(backup.sqlite3,"connect",connect)
+    result = backup.snapshot_evidence(store.data_dir,stage/"snapshot.db")
+    assert triggered
+    assert result["open_or_uncertain_transactions"] == 1
+    assert not result["backup_admitted"] and not result["writer_admission_frozen"]
+    with closing(original(stage/"snapshot.db")) as db:
+        assert db.execute("SELECT state FROM transactions").fetchall() == [("open",)]
+    with closing(original(store.path)) as db:
+        assert db.execute("SELECT state FROM transactions").fetchall() == [("stopped",)]
+    assert result["sha256"] == hashlib.sha256((stage/"snapshot.db").read_bytes()).hexdigest()
+    with pytest.raises(FileExistsError):
+        backup.snapshot_evidence(store.data_dir,stage/"snapshot.db")
+
+
+def test_non_wal_and_unsafe_destination_rejected(tmp_path):
+    store = EventStore(tmp_path/"source")
+    stage = tmp_path/"stage"
+    stage.mkdir(mode=0o700)
+    with closing(sqlite3.connect(store.path)) as db:
+        db.execute("PRAGMA journal_mode=DELETE")
+    with pytest.raises(ValueError,match="WAL required"):
+        backup.snapshot_evidence(store.data_dir,stage/"snapshot.db")
+    assert not (stage/"snapshot.db").exists()
+    with pytest.raises(ValueError):
+        backup.snapshot_evidence(store.data_dir,stage/"snapshot.db",timeout=0)
+
+
+def test_active_handoff_lock_is_held_until_publication(tmp_path, monkeypatch):
+    storage = tmp_path/"storage"
+    active = storage/"schemas"/str(backup.CURRENT_SCHEMA_VERSION)
+    store = EventStore(active)
+    stage = tmp_path/"stage"
+    stage.mkdir(mode=0o700)
+    lock = tmp_path/"deploy.lock"
+    lock.touch(mode=0o600)
+    monkeypatch.setattr(backup,"_owner_deploy_lock",lambda:lock)
+    def live(**kwargs):
+        with lock.open("r+") as stream:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        return store.data_dir
+    monkeypatch.setattr(backup,"active_storage",live)
+    proof = backup.snapshot_active_evidence(storage,stage/"snapshot.db")
+    assert proof["active_schema_handoff_verified"]
+    assert not proof["noncooperating_cutover_excluded"] and not proof["backup_admitted"]
+    with lock.open("r+") as stream:
+        fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        with pytest.raises(BlockingIOError):
+            backup.snapshot_active_evidence(storage,stage/"second.db")
+    assert not (stage/"second.db").exists()
+
+
+def test_changed_active_schema_never_publishes(tmp_path, monkeypatch):
+    store = EventStore(tmp_path/"source")
+    stage = tmp_path/"stage"
+    stage.mkdir(mode=0o700)
+    lock = tmp_path/"deploy.lock"
+    lock.touch(mode=0o600)
+    monkeypatch.setattr(backup,"_owner_deploy_lock",lambda:lock)
+    values = iter([store.data_dir,tmp_path/"different"])
+    monkeypatch.setattr(backup,"active_storage",lambda **kwargs:next(values))
+    with pytest.raises(ValueError,match="active schema changed"):
+        backup.snapshot_active_evidence(tmp_path,stage/"snapshot.db")
+    assert not (stage/"snapshot.db").exists()
+    assert list(stage.iterdir()) == []
