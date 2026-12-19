@@ -7,7 +7,7 @@ snapshot semantics; open transactions alone do not invalidate the captured DB.
 This is single-resource consistency, not a coupled-store or node-wide backup
 admission proof.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
 import ctypes
 import errno
 import hashlib
@@ -60,7 +60,49 @@ def _rename_noreplace(stage, destination):
         raise OSError(error, os.strerror(error), str(destination))
 
 
+@contextmanager
+def _publication_lock(destination):
+    """Serialize publication and orphan recovery, including raw captures."""
+    fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError("private staging required")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def discard_orphan_capture(destination):
+    """Explicitly discard an unpublished intent; never remove a database."""
+    destination = Path(destination)
+    if not destination.is_absolute():
+        raise ValueError("absolute path required")
+    with _publication_lock(destination):
+        if os.path.lexists(destination) or any(
+                os.path.lexists(str(destination) + suffix)
+                for suffix in ("-wal", "-shm", "-journal")):
+            raise FileExistsError("published snapshot or sidecar exists")
+        receipt = _receipt_path(destination)
+        try:
+            info = receipt.lstat()
+        except FileNotFoundError:
+            return False
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("unsafe capture receipt")
+        receipt.unlink()
+        _sync_directory(destination.parent)
+        return True
+
+
 def _publish(stage, destination, proof):
+    with _publication_lock(destination):
+        _publish_locked(stage, destination, proof)
+
+
+def _publish_locked(stage, destination, proof):
     # Never replace an existing destination, including during recovery.
     if os.path.lexists(destination):
         raise FileExistsError("snapshot destination already exists")
