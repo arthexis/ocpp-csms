@@ -106,6 +106,7 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
 
     This covers the canonical cooperating shell installer, not arbitrary
     service-manager or direct Ansible actions. Never stop the service.
+    The receipt explicitly scopes handoff verification to that authority.
     """
     destination = Path(destination)
     parent = destination.parent.lstat()
@@ -148,7 +149,9 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
             finally:
                 os.close(parentfd)
         return {**proof,"canonical_deploy_lock_held_during_capture":True,
-                "active_schema_rechecked":True,"active_schema_handoff_verified":True,
+                "active_schema_rechecked":True,"active_schema_handoff_verified":False,
+                "canonical_schema_handoff_verified":True,
+                "schema_handoff_authority":"canonical_owner_deploy_lock",
                 "noncooperating_cutover_excluded":False,"backup_admitted":False}
     finally:
         os.close(fd)
