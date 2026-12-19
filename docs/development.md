@@ -27,9 +27,8 @@ Debian 12 / Python 3.11 / ARM64   primary appliance target
 Ubuntu 24.04 / Python 3.12        collector target
 ```
 
-Debian 13 / Python 3.13 / ARM64 remains available through the manual-only
-`Exploratory Python compatibility` workflow. It runs both suites but is not a
-required PR check. Package support metadata is unchanged.
+The matrix is limited to the deployed runtime families. Package support metadata
+is unchanged.
 
 Tests cover current behavior, request validation, safety constraints, and machine-readable output contracts.
 
