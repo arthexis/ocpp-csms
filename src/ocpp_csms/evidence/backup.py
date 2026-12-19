@@ -9,6 +9,7 @@ admission proof.
 """
 from contextlib import closing
 import hashlib
+import json
 import fcntl
 import pwd
 import os
@@ -39,23 +40,56 @@ def _sync_directory(path):
         os.close(fd)
 
 
+def _receipt_path(destination):
+    return destination.with_name(destination.name + ".capture.json")
+
+
 def _publish(stage, destination, proof):
     # Never replace an existing destination, including during recovery.
+    if os.path.lexists(destination):
+        raise FileExistsError("snapshot destination already exists")
+    receipt = _receipt_path(destination)
+    # Persist intent before publication; an orphan intent alone never proves capture.
+    fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as stream:
+        json.dump({"version": 1, "sha256": proof["sha256"],
+                   "bytes": proof["bytes"]}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    _sync_directory(destination.parent)
     os.link(stage, destination, follow_symlinks=False)
+    stage.unlink()
     try:
         _sync_directory(destination.parent)
     except OSError as exc:
         raise SnapshotPublicationUncertain(proof) from exc
 
 
-def reconcile_snapshot(destination, *, expected_sha256, timeout=10):
+def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
     """Verify a previously published artifact against trusted capture evidence.
 
     This does not recreate active-schema provenance or authorize backup.
-    A caller without a trusted digest must defer rather than adopt a file.
+    Without an explicit digest, use the private durable capture intent.
+    Missing or invalid evidence fails closed.
     """
     if type(timeout) not in (int, float) or not 0 < timeout <= 30:
         raise ValueError("invalid snapshot timeout")
+    destination = Path(destination)
+    parent = destination.parent.lstat()
+    if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+        raise ValueError("private staging required")
+    if expected_sha256 is None:
+        fd = os.open(_receipt_path(destination), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "r") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 4096):
+                raise ValueError("unsafe capture receipt")
+            receipt = json.load(stream)
+        if not isinstance(receipt, dict) or receipt.get("version") != 1:
+            raise ValueError("invalid capture receipt")
+        expected_sha256 = receipt.get("sha256")
     if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
             or any(c not in "0123456789abcdef" for c in expected_sha256)):
         raise ValueError("trusted SHA-256 required")
@@ -123,7 +157,7 @@ def snapshot_evidence(data_dir, destination, *, timeout=10):
             or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
             or parent.st_mode & 0o077):
         raise ValueError("owner-local source and private staging required")
-    if os.path.lexists(destination) or any(os.path.lexists(str(destination)+s)
+    if os.path.lexists(destination) or os.path.lexists(_receipt_path(destination)) or any(os.path.lexists(str(destination)+s)
             for s in ("-wal","-shm","-journal")):
         raise FileExistsError("snapshot destination already exists")
     deadline = time.monotonic() + timeout
@@ -193,7 +227,7 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
     if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
             or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
         raise ValueError("private staging required")
-    if os.path.lexists(destination):
+    if os.path.lexists(destination) or os.path.lexists(_receipt_path(destination)):
         raise FileExistsError("snapshot destination already exists")
     lock = _owner_deploy_lock()
     if lock.parent.resolve(strict=True) != lock.parent:
