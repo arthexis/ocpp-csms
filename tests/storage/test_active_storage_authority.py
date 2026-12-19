@@ -1,7 +1,7 @@
 """Read-only, hermetic active storage authority against fake /proc and systemd."""
 import json
 from pathlib import Path
-from subprocess import CompletedProcess, CalledProcessError
+from subprocess import CompletedProcess, CalledProcessError, TimeoutExpired
 from unittest.mock import patch
 
 import pytest
@@ -85,3 +85,51 @@ def test_cli_emits_path_and_never_mutates_candidate(tmp_path, capsys):
         assert authority.main(["--storage-root", str(root)]) == 0
     assert json.loads(capsys.readouterr().out) == {"active": str(active)}
     check.assert_called_once()
+
+
+def test_systemctl_probes_use_remaining_shared_budget(tmp_path, monkeypatch):
+    root, proc, active = fixture(tmp_path)
+    clock = [100.0]
+    budgets = []
+    execute = mock_systemctl(active)
+
+    def run(argv, **kwargs):
+        budgets.append(kwargs["timeout"])
+        clock[0] += 1
+        return execute(argv, **kwargs)
+
+    monkeypatch.setattr(authority.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(authority.subprocess, "run", run)
+    assert authority.active_storage(storage_root=root, proc_root=proc, deadline=105.0) == active
+    assert budgets == [5.0, 4.0, 3.0, 2.0]
+
+
+def test_systemctl_timeout_fails_closed_without_further_probes(tmp_path, monkeypatch):
+    root, proc, active = fixture(tmp_path)
+    clock = [100.0]
+    monkeypatch.setattr(authority.time, "monotonic", lambda: clock[0])
+
+    def timed_out(argv, **kwargs):
+        assert kwargs["timeout"] == 1.0
+        raise TimeoutExpired(argv, kwargs["timeout"])
+
+    with patch.object(authority.subprocess, "run", side_effect=timed_out) as run:
+        with pytest.raises(TimeoutError, match="active_storage: deadline exceeded"):
+            authority.active_storage(storage_root=root, proc_root=proc, deadline=101.0)
+    run.assert_called_once()
+
+
+def test_systemctl_result_returned_after_deadline_is_rejected(tmp_path, monkeypatch):
+    root, proc, active = fixture(tmp_path)
+    clock = [100.0]
+    execute = mock_systemctl(active)
+
+    def late(argv, **kwargs):
+        clock[0] = 103.0
+        return execute(argv, **kwargs)
+
+    monkeypatch.setattr(authority.time, "monotonic", lambda: clock[0])
+    with patch.object(authority.subprocess, "run", side_effect=late) as run:
+        with pytest.raises(TimeoutError, match="active_storage: deadline exceeded"):
+            authority.active_storage(storage_root=root, proc_root=proc, deadline=102.0)
+    run.assert_called_once()

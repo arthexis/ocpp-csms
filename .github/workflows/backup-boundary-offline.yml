@@ -3,7 +3,9 @@ on:
   pull_request:
     paths:
       - 'src/ocpp_csms/evidence/backup.py'
+      - 'src/ocpp_csms/active_storage.py'
       - 'tests/evidence/test_backup_boundary_417.py'
+      - 'tests/storage/test_active_storage_authority.py'
       - '.github/workflows/backup-boundary-offline.yml'
 permissions:
   contents: read
@@ -20,4 +22,4 @@ jobs:
           "$RUNNER_TEMP/backup-tests/bin/python" -m pip install . pytest
       - name: Run owner boundary against disposable evidence in isolated network
         run: |
-          sudo -n unshare --net -- runuser -u "$(id -un)" -- "$RUNNER_TEMP/backup-tests/bin/python" -B -m pytest -q tests/evidence/test_backup_boundary_417.py
+          sudo -n unshare --net -- runuser -u "$(id -un)" -- "$RUNNER_TEMP/backup-tests/bin/python" -B -m pytest -q tests/evidence/test_backup_boundary_417.py tests/storage/test_active_storage_authority.py

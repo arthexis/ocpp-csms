@@ -6,6 +6,12 @@ handoff for the capture. Compatible charging writers may continue under WAL
 snapshot semantics; open transactions alone do not invalidate the captured DB.
 This is single-resource consistency, not a coupled-store or node-wide backup
 admission proof.
+
+The timeout is one monotonic budget, including active-schema probes, copying,
+verification and publication. SQLite VM work and systemctl are interruptible;
+filesystem syscalls cannot be preempted here. Check at phase boundaries and
+never report successful completion after expiry. If the database was already
+published, finish durability handling and require reconciliation instead.
 """
 from contextlib import closing, contextmanager
 import ctypes
@@ -27,11 +33,54 @@ from ocpp_csms.schema import CURRENT_SCHEMA_VERSION, DATABASE_FILENAME
 
 
 class SnapshotPublicationUncertain(OSError):
-    """Publication linked successfully but durability could not be confirmed."""
+    """Database published, but timely durable completion could not be confirmed."""
 
     def __init__(self, proof):
         super().__init__("snapshot publication durability uncertain")
         self.proof = dict(proof)
+
+
+class _Deadline:
+    """A single monotonic budget shared by all phases of an operation."""
+
+    def __init__(self, timeout, *, operation="snapshot"):
+        if type(timeout) not in (int, float) or not 0 < timeout <= 30:
+            raise ValueError("invalid snapshot timeout")
+        self.end = time.monotonic() + timeout
+        self.operation = operation
+
+    def remaining(self):
+        remaining = self.end - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"{self.operation} deadline exceeded")
+        return remaining
+
+    def check(self, *_):
+        self.remaining()
+
+    def sqlite_progress(self):
+        return int(time.monotonic() >= self.end)
+
+    @contextmanager
+    def connection(self, path, **kwargs):
+        # A short busy timeout bounds lock waits; a VM handler interrupts long
+        # queries (including the source scan), not just backup page copies.
+        try:
+            with closing(sqlite3.connect(
+                    path, timeout=min(0.1, self.remaining()), **kwargs)) as db:
+                db.set_progress_handler(self.sqlite_progress, 1000)
+                self.check()
+                yield db
+            self.check()
+        except sqlite3.OperationalError:
+            self.check()
+            raise
+
+    def confirm_publication(self, proof):
+        try:
+            self.check()
+        except TimeoutError as exc:
+            raise SnapshotPublicationUncertain(proof) from exc
 
 
 def _sync_directory(path):
@@ -97,12 +146,15 @@ def discard_orphan_capture(destination):
         return True
 
 
-def _publish(stage, destination, proof):
+def _publish(stage, destination, proof, *, deadline):
+    deadline.check()
     with _publication_lock(destination):
-        _publish_locked(stage, destination, proof)
+        _publish_locked(stage, destination, proof, deadline=deadline)
+    deadline.confirm_publication(proof)
 
 
-def _publish_locked(stage, destination, proof):
+def _publish_locked(stage, destination, proof, *, deadline):
+    deadline.check()
     # Never replace an existing destination, including during recovery.
     if os.path.lexists(destination):
         raise FileExistsError("snapshot destination already exists")
@@ -117,14 +169,22 @@ def _publish_locked(stage, destination, proof):
             json.dump({"version": 1, "sha256": proof["sha256"],
                        "bytes": proof["bytes"]}, stream)
             stream.flush()
+            deadline.check()
             os.fsync(stream.fileno())
+        deadline.check()
         _rename_noreplace(pending, receipt)
+        # Once the intent is visible, complete its durability handling even
+        # if time expires. An orphan intent alone never proves publication.
         _sync_directory(destination.parent)
         _sync_directory(pending.parent)
+    deadline.check()
     _rename_noreplace(stage, destination)
     try:
+        # The database is now visible: never pretend that expiry means the
+        # capture did not publish, and do not skip these durability steps.
         _sync_directory(destination.parent)
         _sync_directory(stage.parent)
+        deadline.check()
     except OSError as exc:
         raise SnapshotPublicationUncertain(proof) from exc
 
@@ -137,8 +197,7 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
     explicit digest. An explicit digest alone is allowed only without a receipt.
     Missing or invalid evidence fails closed.
     """
-    if type(timeout) not in (int, float) or not 0 < timeout <= 30:
-        raise ValueError("invalid snapshot timeout")
+    deadline = _Deadline(timeout, operation="reconciliation")
     destination = Path(destination)
     parent = destination.parent.lstat()
     if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
@@ -179,7 +238,7 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
                for suffix in ("-wal", "-shm", "-journal")):
             raise ValueError("unsafe snapshot destination sidecar")
     check_sidecars()
-    deadline = time.monotonic() + timeout
+    deadline.check()
     fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -191,8 +250,7 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
         digest = hashlib.sha256()
         bytes_read = 0
         for block in iter(lambda: stream.read(1024 * 1024), b""):
-            if time.monotonic() >= deadline:
-                raise TimeoutError("reconciliation deadline exceeded")
+            deadline.check()
             digest.update(block)
             bytes_read += len(block)
         if bytes_read != info.st_size:
@@ -201,8 +259,7 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
             raise ValueError("snapshot digest mismatch")
         # Use the pinned inode and never create SQLite sidecars.
         uri = f"file:/proc/self/fd/{stream.fileno()}?mode=ro&immutable=1"
-        with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
-            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        with deadline.connection(uri, uri=True) as db:
             if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                 raise ValueError("snapshot integrity failure")
             if db.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
@@ -213,8 +270,10 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
                 info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns):
             raise ValueError("published snapshot changed")
         check_sidecars()
+        deadline.check()
         os.fsync(stream.fileno())
         _sync_directory(destination.parent)
+    deadline.check()
     return {"status": "csms-evidence-snapshot-reconciled",
             "schema_version": CURRENT_SCHEMA_VERSION, "sha256": expected_sha256,
             "bytes": info.st_size, "open_or_uncertain_transactions": count,
@@ -224,8 +283,11 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
 
 
 def snapshot_evidence(data_dir, destination, *, timeout=10):
-    if type(timeout) not in (int, float) or not 0 < timeout <= 30:
-        raise ValueError("invalid snapshot timeout")
+    return _snapshot_evidence(data_dir, destination, deadline=_Deadline(timeout))
+
+
+def _snapshot_evidence(data_dir, destination, *, deadline):
+    deadline.check()
     data_dir, destination = Path(data_dir), Path(destination)
     if not data_dir.is_absolute() or not destination.is_absolute():
         raise ValueError("absolute paths required")
@@ -242,16 +304,12 @@ def snapshot_evidence(data_dir, destination, *, timeout=10):
     if os.path.lexists(destination) or os.path.lexists(_receipt_path(destination)) or any(os.path.lexists(str(destination)+s)
             for s in ("-wal","-shm","-journal")):
         raise FileExistsError("snapshot destination already exists")
-    deadline = time.monotonic() + timeout
-    def progress(*_):
-        if time.monotonic() >= deadline:
-            raise TimeoutError("snapshot deadline exceeded")
-        return 0
+    deadline.check()
     with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".csms-backup-") as tmp:
         stage = Path(tmp)/"evidence.sqlite3"
         fd = os.open(stage,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
         os.close(fd)
-        with closing(sqlite3.connect(source.as_uri()+"?mode=ro",uri=True,timeout=0.1)) as src:
+        with deadline.connection(source.as_uri()+"?mode=ro", uri=True) as src:
             src.execute("PRAGMA query_only=ON")
             if src.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                 raise ValueError("WAL required for non-disruptive capture")
@@ -261,11 +319,11 @@ def snapshot_evidence(data_dir, destination, *, timeout=10):
             # Read transaction fixes the snapshot. No BEGIN IMMEDIATE or
             # checkpoint on source; concurrent safety messages can commit.
             count = src.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
-            with closing(sqlite3.connect(stage,timeout=0.1)) as out:
-                src.backup(out,pages=64,progress=progress,sleep=0.01)
+            with deadline.connection(stage) as out:
+                src.backup(out, pages=64, progress=deadline.check, sleep=0.01)
                 src.rollback()
+                deadline.check()
                 out.execute("PRAGMA journal_mode=DELETE")
-                out.set_progress_handler(lambda: int(time.monotonic() >= deadline),1000)
                 if out.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise ValueError("snapshot integrity failure")
                 if out.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
@@ -279,16 +337,18 @@ def snapshot_evidence(data_dir, destination, *, timeout=10):
         size = 0
         with stage.open("rb") as stream:
             for block in iter(lambda:stream.read(1024*1024),b""):
-                progress()
+                deadline.check()
                 digest.update(block)
                 size += len(block)
+            deadline.check()
             os.fsync(stream.fileno())
-        progress()
+        deadline.check()
         proof = {"status":"csms-evidence-snapshot","schema_version":CURRENT_SCHEMA_VERSION,
                  "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
                  "single_database_consistent":True,"writer_admission_frozen":False,
                  "active_schema_handoff_verified":False,"backup_admitted":False}
-        _publish(stage, destination, proof)
+        _publish(stage, destination, proof, deadline=deadline)
+    deadline.confirm_publication(proof)
     return proof
 
 
@@ -304,6 +364,7 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
     service-manager or direct Ansible actions. Never stop the service.
     The receipt explicitly scopes handoff verification to that authority.
     """
+    deadline = _Deadline(timeout)
     destination = Path(destination)
     parent = destination.parent.lstat()
     if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
@@ -326,18 +387,30 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
             if (named.st_dev,named.st_ino)!=(info.st_dev,info.st_ino):
                 raise ValueError("owner lock replaced")
         check_lock()
-        before = active_storage(storage_root=storage_root)
+        deadline.check()
+        before = active_storage(storage_root=storage_root, deadline=deadline.end)
+        deadline.check()
         if before is None:
             raise ValueError("active schema unavailable")
         with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".active-schema-") as tmp:
             stage = Path(tmp)/"snapshot.db"
-            proof = snapshot_evidence(before,stage,timeout=timeout)
+            try:
+                proof = _snapshot_evidence(before, stage, deadline=deadline)
+            except SnapshotPublicationUncertain as exc:
+                # An uncertain *private intermediate* is not a published
+                # final destination. The enclosing staging dir is discarded.
+                deadline.check()
+                raise OSError("internal snapshot staging uncertain") from exc
             check_lock()
-            if active_storage(storage_root=storage_root) != before:
+            deadline.check()
+            after = active_storage(storage_root=storage_root, deadline=deadline.end)
+            deadline.check()
+            if after != before:
                 raise ValueError("active schema changed during snapshot")
             if any(os.path.lexists(str(destination)+s) for s in ("-wal","-shm","-journal")):
                 raise ValueError("unsafe snapshot destination sidecar")
-            _publish(stage, destination, proof)
+            _publish(stage, destination, proof, deadline=deadline)
+        deadline.confirm_publication(proof)
         return {**proof,"canonical_deploy_lock_held_during_capture":True,
                 "active_schema_rechecked":True,"active_schema_handoff_verified":False,
                 "canonical_schema_handoff_verified":True,

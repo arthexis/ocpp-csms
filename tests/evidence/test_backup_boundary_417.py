@@ -278,7 +278,8 @@ def test_receipt_publication_preserves_existing_intent(tmp_path):
     receipt.write_bytes(b"existing intent")
     receipt.chmod(0o600)
     with pytest.raises(FileExistsError):
-        backup._publish(candidate, destination, {"sha256": "0" * 64, "bytes": 9})
+        backup._publish(candidate, destination, {"sha256": "0" * 64, "bytes": 9},
+                        deadline=backup._Deadline(10))
     assert receipt.read_bytes() == b"existing intent"
     assert candidate.exists()
     assert not destination.exists()
@@ -301,3 +302,165 @@ def test_reconciliation_rejects_invalid_or_mismatched_receipt_size(tmp_path, siz
     recorded["bytes"] = proof["bytes"]
     receipt.write_text(backup.json.dumps(recorded))
     assert backup.reconcile_snapshot(destination)["bytes"] == destination.stat().st_size
+
+
+def test_source_count_is_interrupted_by_deadline(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.executemany(
+            "INSERT INTO transactions (transaction_id, charger_id, state, last_activity_at) "
+            "VALUES (?, 'fixture', 'stopped', '2026-12-16T00:00:00Z')",
+            [(i,) for i in range(1, 5001)],
+        )
+        db.execute("UPDATE transaction_allocator SET last_id = 5000 WHERE singleton = 1")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    clock = [100.0]
+    interrupted = False
+    original = sqlite3.connect
+
+    class ExpiringSource(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal interrupted
+            if "SELECT count(*) FROM transactions" in sql:
+                clock[0] = 106.0
+                try:
+                    return super().execute(sql, *args, **kwargs)
+                except sqlite3.OperationalError as exc:
+                    assert "interrupted" in str(exc)
+                    interrupted = True
+                    raise
+            return super().execute(sql, *args, **kwargs)
+
+    def connect(path, *args, **kwargs):
+        if isinstance(path, str) and path.endswith("?mode=ro"):
+            kwargs["factory"] = ExpiringSource
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.time, "monotonic", lambda: clock[0])
+        patch.setattr(backup.sqlite3, "connect", connect)
+        with pytest.raises(TimeoutError, match="snapshot deadline exceeded"):
+            backup.snapshot_evidence(store.data_dir, destination, timeout=5)
+    assert interrupted
+    assert list(stage.iterdir()) == []
+    # The interrupted reader does not poison subsequent writer transactions.
+    assert store.commit_start("fixture", {
+        "connector_id": 1, "id_tag": "fixture", "meter_start": 0,
+        "timestamp": "2026-12-16T00:00:00Z",
+    }) > 0
+
+
+def test_active_capture_shares_one_deadline_across_probes_and_snapshot(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    lock = tmp_path / "deploy.lock"
+    lock.touch(mode=0o600)
+    clock = [100.0]
+    seen = []
+    original_snapshot = backup._snapshot_evidence
+
+    def discover(*, storage_root, deadline):
+        seen.append(deadline)
+        clock[0] += 3
+        return store.data_dir
+
+    def capture(data_dir, destination, *, deadline):
+        assert deadline.end == 105.0
+        assert deadline.remaining() == 2.0
+        return original_snapshot(data_dir, destination, deadline=deadline)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.time, "monotonic", lambda: clock[0])
+        patch.setattr(backup, "_owner_deploy_lock", lambda: lock)
+        patch.setattr(backup, "active_storage", discover)
+        patch.setattr(backup, "_snapshot_evidence", capture)
+        with pytest.raises(TimeoutError, match="snapshot deadline exceeded"):
+            backup.snapshot_active_evidence(tmp_path, destination, timeout=5)
+    assert seen == [105.0, 105.0]
+    assert list(stage.iterdir()) == []
+    with lock.open("r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def test_expiry_during_receipt_sync_does_not_publish_database(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    clock = [100.0]
+    original = backup._sync_directory
+
+    def sync(path):
+        original(path)
+        if backup._receipt_path(destination).exists():
+            clock[0] = 106.0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.time, "monotonic", lambda: clock[0])
+        patch.setattr(backup, "_sync_directory", sync)
+        with pytest.raises(TimeoutError, match="snapshot deadline exceeded"):
+            backup.snapshot_evidence(store.data_dir, destination, timeout=5)
+    assert not destination.exists()
+    assert backup._receipt_path(destination).exists()
+    assert backup.discard_orphan_capture(destination)
+    assert list(stage.iterdir()) == []
+
+
+def test_expiry_after_database_rename_requires_reconciliation(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    clock = [100.0]
+    synced = []
+    original = backup._sync_directory
+
+    def sync(path):
+        original(path)
+        if destination.exists():
+            synced.append(path)
+            clock[0] = 106.0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.time, "monotonic", lambda: clock[0])
+        patch.setattr(backup, "_sync_directory", sync)
+        with pytest.raises(backup.SnapshotPublicationUncertain) as error:
+            backup.snapshot_evidence(store.data_dir, destination, timeout=5)
+    assert isinstance(error.value.__cause__, TimeoutError)
+    assert len(synced) == 2
+    assert destination.exists()
+    assert backup.reconcile_snapshot(destination)["sha256"] == error.value.proof["sha256"]
+
+
+def test_reconciliation_cannot_report_success_after_final_sync_expires(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    proof = backup.snapshot_evidence(store.data_dir, destination)
+    clock = [100.0]
+    original = backup._sync_directory
+
+    def sync(path):
+        original(path)
+        clock[0] = 106.0
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.time, "monotonic", lambda: clock[0])
+        patch.setattr(backup, "_sync_directory", sync)
+        with pytest.raises(TimeoutError, match="reconciliation deadline exceeded"):
+            backup.reconcile_snapshot(destination, timeout=5)
+    assert backup.reconcile_snapshot(destination)["sha256"] == proof["sha256"]
+
+
+@pytest.mark.parametrize("timeout", [0, 31, True, float("nan")])
+def test_active_capture_rejects_invalid_timeout_before_any_probe(tmp_path, monkeypatch, timeout):
+    def unexpected():
+        pytest.fail("lock resolution reached with invalid timeout")
+    monkeypatch.setattr(backup, "_owner_deploy_lock", unexpected)
+    with pytest.raises(ValueError, match="invalid snapshot timeout"):
+        backup.snapshot_active_evidence(tmp_path, tmp_path / "snapshot.db", timeout=timeout)
