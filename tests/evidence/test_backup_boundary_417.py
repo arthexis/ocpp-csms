@@ -190,3 +190,39 @@ def test_atomic_publication_never_replaces_destination(tmp_path):
     assert not source.exists()
     assert destination.read_bytes() == b"candidate"
     assert destination.stat().st_nlink == 1
+
+
+def test_orphan_discard_allows_retry_without_removing_snapshot(tmp_path):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    receipt = backup._receipt_path(destination)
+    receipt.touch(mode=0o600)
+    with backup._publication_lock(destination):
+        with pytest.raises(BlockingIOError):
+            backup.discard_orphan_capture(destination)
+    assert receipt.exists()
+    assert backup.discard_orphan_capture(destination)
+    assert not backup.discard_orphan_capture(destination)
+    proof = backup.snapshot_evidence(store.data_dir, destination)
+    with pytest.raises(FileExistsError):
+        backup.discard_orphan_capture(destination)
+    assert backup.reconcile_snapshot(destination)["sha256"] == proof["sha256"]
+
+
+def test_orphan_discard_refuses_sidecar_and_symlink(tmp_path):
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    receipt = backup._receipt_path(destination)
+    receipt.touch(mode=0o600)
+    sidecar = stage / "snapshot.db-wal"
+    sidecar.touch()
+    with pytest.raises(FileExistsError):
+        backup.discard_orphan_capture(destination)
+    sidecar.unlink()
+    receipt.unlink()
+    receipt.symlink_to(stage / "missing")
+    with pytest.raises(ValueError, match="unsafe capture receipt"):
+        backup.discard_orphan_capture(destination)
