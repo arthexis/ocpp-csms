@@ -159,6 +159,9 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
             receipt = json.load(stream)
         if not isinstance(receipt, dict) or receipt.get("version") != 1:
             raise ValueError("invalid capture receipt")
+        recorded_size = receipt.get("bytes")
+        if type(recorded_size) is not int or recorded_size <= 0:
+            raise ValueError("invalid capture receipt byte count")
         recorded = receipt.get("sha256")
         if expected_sha256 is not None and expected_sha256 != recorded:
             raise ValueError("snapshot digest mismatch: conflicting capture evidence")
@@ -183,11 +186,17 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
                 or info.st_mode & 0o077 or info.st_nlink != 1):
             raise ValueError("unsafe published snapshot")
+        if receipt is not None and info.st_size != recorded_size:
+            raise ValueError("snapshot byte count mismatch")
         digest = hashlib.sha256()
+        bytes_read = 0
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             if time.monotonic() >= deadline:
                 raise TimeoutError("reconciliation deadline exceeded")
             digest.update(block)
+            bytes_read += len(block)
+        if bytes_read != info.st_size:
+            raise ValueError("snapshot byte count changed")
         if digest.hexdigest() != expected_sha256:
             raise ValueError("snapshot digest mismatch")
         # Use the pinned inode and never create SQLite sidecars.
