@@ -258,7 +258,23 @@ def apply_prune(root: Path, owner: str, cli: Path | None, *, limit: int = 64) ->
 
 def _require_owner_lock(owner: str) -> None:
     """Reject direct apply invocations lacking the canonical shell deploy lock."""
-    lock = Path.home() / ".local" / "state" / ("ocpp-csms" if owner == "csms" else "ocpp-reports") / "deploy.lock"
+    if owner == "csms":
+        # This source-checkout command also runs before package installation.
+        # Load the same resolver used by deploy.sh, not a HOME-derived path.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+        from ocpp_csms.owner_lock import owner_lock_path, validate_owner_lock
+        try:
+            validate_owner_lock(9, owner_lock_path())
+            # The inherited descriptor must actually hold the cooperative
+            # lock throughout apply, including direct CLI invocations.
+            import fcntl
+            fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            validate_owner_lock(9, owner_lock_path())
+        except (OSError, ValueError, KeyError) as exc:
+            raise ValueError("apply requires canonical deploy.sh owner lock") from exc
+        return
+    # The Reports owner is independent; retain its existing authority.
+    lock = Path.home() / ".local" / "state" / "ocpp-reports" / "deploy.lock"
     try:
         held = os.fstat(9)
         expected = lock.stat()

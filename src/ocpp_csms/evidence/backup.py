@@ -19,7 +19,6 @@ import errno
 import hashlib
 import json
 import fcntl
-import pwd
 import os
 from pathlib import Path
 import sqlite3
@@ -28,6 +27,7 @@ import tempfile
 import time
 
 from ocpp_csms.active_storage import active_storage
+from ocpp_csms.owner_lock import owner_lock_path, validate_owner_lock
 from ocpp_csms.schema import CURRENT_SCHEMA_VERSION, DATABASE_FILENAME
 
 
@@ -353,8 +353,7 @@ def _snapshot_evidence(data_dir, destination, *, deadline):
 
 
 def _owner_deploy_lock():
-    home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-    return home / ".local/state/ocpp-csms/deploy.lock"
+    return owner_lock_path()
 
 
 def snapshot_active_evidence(storage_root, destination, *, timeout=10):
@@ -377,15 +376,10 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
         raise ValueError("unsafe owner lock path")
     fd = os.open(lock, os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC)
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise ValueError("unsafe owner deploy lock")
+        validate_owner_lock(fd, lock)
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         def check_lock():
-            named = lock.lstat()
-            if (named.st_dev,named.st_ino)!=(info.st_dev,info.st_ino):
-                raise ValueError("owner lock replaced")
+            validate_owner_lock(fd, lock)
         check_lock()
         deadline.check()
         before = active_storage(storage_root=storage_root, deadline=deadline.end)

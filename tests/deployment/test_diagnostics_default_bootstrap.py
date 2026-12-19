@@ -116,16 +116,11 @@ def test_explicit_no_probe_deploy_preserves_socket_without_getconfiguration():
     assert "- not (ocpp_csms_private_diag_probe | default(true) | bool)" in install
 
 
-def test_no_probe_is_not_accepted_with_explicit_diagnostics(tmp_path):
-    import os
+def test_no_probe_is_not_accepted_with_explicit_diagnostics(owner_lock_env):
     import subprocess
-    if os.geteuid() == 0:
-        pytest.skip("deploy wrapper must run unprivileged")
-    home = tmp_path / "home"
-    home.mkdir()
     result = subprocess.run(
         ["sh", str(ROOT / "deploy.sh"), "--diagnostics", "--no-private-diag-probe"],
-        env={**os.environ, "HOME": str(home)}, cwd=ROOT,
+        env=owner_lock_env.env, cwd=ROOT,
         capture_output=True, text=True, timeout=10,
     )
     assert result.returncode == 2
