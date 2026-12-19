@@ -1056,3 +1056,287 @@ def test_capture_refuses_changed_workspace_marker_before_publication(tmp_path, m
     assert (workspace / capture_staging.DATABASE).exists()
     with pytest.raises(ValueError, match="ownership marker"):
         backup.discard_orphan_capture(destination)
+
+
+def _intercept_stage_connection(monkeypatch, factory):
+    """Substitute only the writable destination connection, not the source."""
+    original = sqlite3.connect
+    paths = []
+
+    def connect(path, *args, **kwargs):
+        if isinstance(path, Path) and path.name == capture_staging.DATABASE:
+            paths.append(path)
+            kwargs["factory"] = factory
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(backup.sqlite3, "connect", connect)
+    return original, paths
+
+
+def test_closed_artifact_is_independently_reopened_read_only(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    store.commit_start("fixture", {
+        "connector_id": 1, "id_tag": "fixture", "meter_start": 0,
+        "timestamp": "2026-12-16T00:00:00Z",
+    })
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    original = sqlite3.connect
+    closed = False
+    reopened = []
+    queries = []
+
+    class TrackedDestination(sqlite3.Connection):
+        def close(self):
+            nonlocal closed
+            super().close()
+            closed = True
+
+    class IndependentVerifier(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            queries.append(sql)
+            return super().execute(sql, *args, **kwargs)
+
+    def connect(path, *args, **kwargs):
+        if isinstance(path, Path) and path.name == capture_staging.DATABASE:
+            kwargs["factory"] = TrackedDestination
+        elif isinstance(path, str) and path.startswith("file:/proc/self/fd/"):
+            assert closed
+            assert path.endswith("?mode=ro&immutable=1")
+            assert kwargs["uri"] is True
+            reopened.append(path)
+            kwargs["factory"] = IndependentVerifier
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.sqlite3, "connect", connect)
+        proof = backup.snapshot_evidence(store.data_dir, destination)
+    assert len(reopened) == 1
+    assert "PRAGMA journal_mode" in queries
+    assert "PRAGMA integrity_check" in queries
+    assert "PRAGMA user_version" in queries
+    assert any("SELECT count(*) FROM transactions" in query for query in queries)
+    assert proof["standalone_database_verified"]
+    assert proof["open_or_uncertain_transactions"] == 1
+    assert destination.read_bytes()[18:20] == b"\x01\x01"
+    assert proof["sha256"] == hashlib.sha256(destination.read_bytes()).hexdigest()
+    assert set(staging.iterdir()) == {destination, backup._receipt_path(destination)}
+    assert backup.reconcile_snapshot(destination)["standalone_database_verified"]
+
+
+def test_failed_delete_conversion_never_publishes(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+
+    class FailedConversion(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            if sql == "PRAGMA journal_mode=DELETE":
+                return SimpleNamespace(fetchone=lambda: ("wal",))
+            return super().execute(sql, *args, **kwargs)
+
+    _intercept_stage_connection(monkeypatch, FailedConversion)
+    with pytest.raises(ValueError, match="DELETE journal-mode conversion failed"):
+        backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+@pytest.mark.parametrize("sidecar", ["-wal", "-shm", "-journal"])
+def test_independent_verification_refuses_closed_stage_sidecars(tmp_path, monkeypatch, sidecar):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+
+    class SidecarAfterClose(sqlite3.Connection):
+        def close(self):
+            super().close()
+            Path(str(paths[-1]) + sidecar).touch(mode=0o600)
+
+    _, paths = _intercept_stage_connection(monkeypatch, SidecarAfterClose)
+    with pytest.raises(ValueError, match="sidecar"):
+        backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+def test_closed_wal_format_rejected_even_when_conversion_reported_success(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+
+    class WalAfterClose(sqlite3.Connection):
+        def close(self):
+            super().close()
+            # Re-enable true WAL file format after a successful conversion.
+            # The last connection closes without leaving sidecars; only the
+            # independent main-file header check can establish the format.
+            with closing(original(paths[-1])) as writer:
+                assert writer.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+            assert paths[-1].read_bytes()[18:20] == b"\x02\x02"
+            assert not any(Path(str(paths[-1]) + s).exists()
+                           for s in ("-wal", "-shm", "-journal"))
+
+    original, paths = _intercept_stage_connection(monkeypatch, WalAfterClose)
+    with pytest.raises(ValueError, match="standalone DELETE journal format"):
+        backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+@pytest.mark.parametrize("change,message", [
+    ("state", "transaction boundary mismatch"),
+    ("schema", "schema mismatch"),
+])
+def test_independent_verify_rejects_closed_database_semantic_changes(
+        tmp_path, monkeypatch, change, message):
+    store = EventStore(tmp_path / "source")
+    store.commit_start("fixture", {
+        "connector_id": 1, "id_tag": "fixture", "meter_start": 0,
+        "timestamp": "2026-12-16T00:00:00Z",
+    })
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+
+    class ChangedAfterClose(sqlite3.Connection):
+        def close(self):
+            super().close()
+            with closing(original(paths[-1])) as writer, writer:
+                if change == "state":
+                    writer.execute("UPDATE transactions SET state='stopped'")
+                else:
+                    writer.execute("PRAGMA user_version=0")
+
+    original, paths = _intercept_stage_connection(monkeypatch, ChangedAfterClose)
+    with pytest.raises(ValueError, match=message):
+        backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+def test_independent_verify_rejects_corrupt_closed_database(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+
+    class CorruptedAfterClose(sqlite3.Connection):
+        def close(self):
+            super().close()
+            with paths[-1].open("r+b") as stream:
+                stream.seek(100)  # First b-tree page header, not journal format.
+                stream.write(b"\xff")
+
+    _, paths = _intercept_stage_connection(monkeypatch, CorruptedAfterClose)
+    with pytest.raises((ValueError, sqlite3.DatabaseError)):
+        backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+def test_verified_artifact_must_survive_active_schema_recheck_unchanged(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    lock = tmp_path / "deploy.lock"
+    lock.touch(mode=0o600)
+    probes = []
+
+    def active(**kwargs):
+        probes.append(True)
+        if len(probes) == 2:
+            stage = staging / capture_staging.workspace_name(destination) / capture_staging.DATABASE
+            # Replace the main file with identical bytes. The previously
+            # verified inode, not merely a pathname, must be published.
+            replacement = tmp_path / "replacement.db"
+            replacement.write_bytes(stage.read_bytes())
+            replacement.chmod(0o600)
+            os.replace(replacement, stage)
+        return store.data_dir
+
+    monkeypatch.setattr(backup, "_owner_deploy_lock", lambda: lock)
+    monkeypatch.setattr(backup, "active_storage", active)
+    with pytest.raises(ValueError, match="verified snapshot artifact changed"):
+        backup.snapshot_active_evidence(tmp_path, destination)
+    assert probes == [True, True]
+    assert list(staging.iterdir()) == []
+
+
+def test_stage_mutation_during_receipt_sync_prevents_final_rename(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    receipt = backup._receipt_path(destination)
+    stage = staging / capture_staging.workspace_name(destination) / capture_staging.DATABASE
+    original = backup._sync_directory
+    changed = False
+
+    def sync(path):
+        nonlocal changed
+        original(path)
+        if receipt.exists() and not changed:
+            changed = True
+            with stage.open("ab") as stream:
+                stream.write(b"changed after verification")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_sync_directory", sync)
+        with pytest.raises(ValueError, match="verified snapshot artifact changed"):
+            backup.snapshot_evidence(store.data_dir, destination)
+    assert changed
+    assert not destination.exists()
+    assert receipt.exists()
+    assert backup.discard_orphan_capture(destination)
+    assert list(staging.iterdir()) == []
+
+
+def test_destination_sidecar_created_during_receipt_sync_blocks_publication(
+        tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    receipt = backup._receipt_path(destination)
+    sidecar = Path(str(destination) + "-wal")
+    original = backup._sync_directory
+
+    def sync(path):
+        original(path)
+        if receipt.exists() and not sidecar.exists():
+            sidecar.touch(mode=0o600)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_sync_directory", sync)
+        with pytest.raises(ValueError, match="sidecar"):
+            backup.snapshot_evidence(store.data_dir, destination)
+    assert not destination.exists()
+    assert receipt.exists() and sidecar.exists()
+    assert set(staging.iterdir()) == {receipt, sidecar}
+
+
+def test_reconciliation_rejects_wal_header_even_with_trusted_digest(tmp_path):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    backup.snapshot_evidence(store.data_dir, destination)
+    backup._receipt_path(destination).unlink()
+    with closing(sqlite3.connect(destination)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    assert not any(Path(str(destination) + s).exists() for s in ("-wal", "-shm", "-journal"))
+    payload = destination.read_bytes()
+    assert payload[18:20] == b"\x02\x02"
+    with pytest.raises(ValueError, match="standalone DELETE journal format"):
+        backup.reconcile_snapshot(destination, expected_sha256=hashlib.sha256(payload).hexdigest())
+
+
+def test_reconciliation_rejects_unaccounted_trailing_data(tmp_path):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    backup.snapshot_evidence(store.data_dir, destination)
+    backup._receipt_path(destination).unlink()
+    with destination.open("ab") as stream:
+        stream.write(b"unexpected trailing data")
+    with pytest.raises(ValueError, match="page geometry|integrity failure"):
+        backup.reconcile_snapshot(
+            destination, expected_sha256=hashlib.sha256(destination.read_bytes()).hexdigest(),
+        )

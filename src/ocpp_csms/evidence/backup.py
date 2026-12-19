@@ -24,6 +24,12 @@ Every destination has one owner-marked staging workspace. Its creation,
 capture, publication and cleanup share the destination-parent flock. After
 an abrupt exit, explicit orphan recovery reclaims only recognized private
 workspace files and never deletes a published database or its receipt.
+
+A capture is not valid merely because its writable backup connection can
+query it. Confirm DELETE mode, close SQLite, then verify the main file's
+rollback-format header, integrity, schema and transaction boundary through
+an independent immutable read-only connection with no sidecars. Bind the
+digest and publication to that verified file identity.
 """
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
@@ -347,10 +353,14 @@ def discard_orphan_capture(destination):
         return reclaimed
 
 
-def _publish_locked(stage, destination, proof, *, deadline, capacity_check):
+def _publish_locked(stage, destination, proof, *, deadline, capacity_check,
+                    artifact_check=None):
     deadline.check()
     if capacity_check is not None:
         capacity_check()
+    if artifact_check is not None:
+        artifact_check(stage)
+    _check_no_sidecars(destination)
     # Never replace an existing destination, including during recovery.
     if os.path.lexists(destination):
         raise FileExistsError("snapshot destination already exists")
@@ -378,6 +388,9 @@ def _publish_locked(stage, destination, proof, *, deadline, capacity_check):
     deadline.check()
     if capacity_check is not None:
         capacity_check()
+    if artifact_check is not None:
+        artifact_check(stage)
+    _check_no_sidecars(destination)
     deadline.check()
     _rename_noreplace(stage, destination)
     try:
@@ -385,9 +398,106 @@ def _publish_locked(stage, destination, proof, *, deadline, capacity_check):
         # capture did not publish, and do not skip these durability steps.
         _sync_directory(destination.parent)
         _sync_directory(stage.parent)
+        if artifact_check is not None:
+            artifact_check(destination, renamed=True)
         deadline.check()
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         raise SnapshotPublicationUncertain(proof) from exc
+
+
+def _check_no_sidecars(path):
+    if any(os.path.lexists(str(path) + suffix)
+           for suffix in ("-wal", "-shm", "-journal")):
+        raise ValueError("unsafe snapshot sidecar")
+
+
+def _artifact_identity(info, *, renamed=False):
+    # Linux rename can update ctime. Before rename (and throughout
+    # reconciliation) require ctime too; after rename require every other
+    # identity/content-metadata field of the verified inode.
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+            None if renamed else info.st_ctime_ns, info.st_mode, info.st_uid, info.st_nlink)
+
+
+def _require_current_artifact(path, verified_info, *, stream=None, renamed=False):
+    _check_no_sidecars(path)
+    expected = _artifact_identity(verified_info, renamed=renamed)
+    if (_artifact_identity(path.lstat(), renamed=renamed) != expected
+            or (stream is not None
+                and _artifact_identity(os.fstat(stream.fileno()), renamed=renamed) != expected)):
+        raise ValueError("verified snapshot artifact changed")
+
+
+@dataclass(frozen=True)
+class _StandaloneVerification:
+    sha256: str
+    bytes: int
+    count: int
+    info: os.stat_result
+
+
+def _verify_standalone_snapshot(path, *, deadline, expected_count=None,
+                                expected_sha256=None, expected_size=None):
+    """Verify only the closed main file; never recover or create sidecars."""
+    deadline.check()
+    _check_no_sidecars(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("unsafe standalone snapshot file")
+        if expected_size is not None and info.st_size != expected_size:
+            raise ValueError("snapshot byte count mismatch")
+        _require_current_artifact(path, info, stream=stream)
+
+        # Immutable SQLite can ignore WAL data; independently demand a
+        # rollback-journal main-file header (write/read versions both 1).
+        header = stream.read(100)
+        if len(header) != 100 or header[:16] != b"SQLite format 3\x00":
+            raise ValueError("invalid snapshot SQLite header")
+        if header[18:20] != b"\x01\x01":
+            raise ValueError("snapshot is not standalone DELETE journal format")
+
+        # Hash the exact descriptor that is used for the independent reopen.
+        stream.seek(0)
+        digest = hashlib.sha256()
+        bytes_read = 0
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            deadline.check()
+            digest.update(block)
+            bytes_read += len(block)
+        if bytes_read != info.st_size:
+            raise ValueError("snapshot byte count changed")
+        sha256 = digest.hexdigest()
+        if expected_sha256 is not None and sha256 != expected_sha256:
+            raise ValueError("snapshot digest mismatch")
+        _require_current_artifact(path, info, stream=stream)
+
+        # The writable backup connection has already been closed. The
+        # immutable connection is separate, read-only and cannot create
+        # or rely on a journal, WAL or shared-memory sidecar.
+        uri = f"file:/proc/self/fd/{stream.fileno()}?mode=ro&immutable=1"
+        with deadline.connection(uri, uri=True) as db:
+            if db.execute("PRAGMA journal_mode").fetchone() != ("delete",):
+                raise ValueError("snapshot is not standalone DELETE journal format")
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("snapshot integrity failure")
+            if db.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+                raise ValueError("snapshot schema mismatch")
+            page_count = db.execute("PRAGMA page_count").fetchone()[0]
+            page_size = db.execute("PRAGMA page_size").fetchone()[0]
+            if page_count <= 0 or page_size <= 0 or page_count * page_size != bytes_read:
+                raise ValueError("snapshot byte count disagrees with page geometry")
+            count = db.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
+            if expected_count is not None and count != expected_count:
+                raise ValueError("snapshot transaction boundary mismatch")
+        _require_current_artifact(path, info, stream=stream)
+        deadline.check()
+        os.fsync(stream.fileno())
+        _require_current_artifact(path, info, stream=stream)
+    deadline.check()
+    return _StandaloneVerification(sha256, bytes_read, count, info)
 
 
 def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
@@ -429,56 +539,18 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
     if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
             or any(c not in "0123456789abcdef" for c in expected_sha256)):
         raise ValueError("trusted SHA-256 required")
-    destination = Path(destination)
-    parent = destination.parent.lstat()
-    if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
-            or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
-        raise ValueError("private staging required")
-    def check_sidecars():
-        if any(os.path.lexists(str(destination) + suffix)
-               for suffix in ("-wal", "-shm", "-journal")):
-            raise ValueError("unsafe snapshot destination sidecar")
-    check_sidecars()
-    deadline.check()
-    fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
-            raise ValueError("unsafe published snapshot")
-        if receipt is not None and info.st_size != recorded_size:
-            raise ValueError("snapshot byte count mismatch")
-        digest = hashlib.sha256()
-        bytes_read = 0
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            deadline.check()
-            digest.update(block)
-            bytes_read += len(block)
-        if bytes_read != info.st_size:
-            raise ValueError("snapshot byte count changed")
-        if digest.hexdigest() != expected_sha256:
-            raise ValueError("snapshot digest mismatch")
-        # Use the pinned inode and never create SQLite sidecars.
-        uri = f"file:/proc/self/fd/{stream.fileno()}?mode=ro&immutable=1"
-        with deadline.connection(uri, uri=True) as db:
-            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                raise ValueError("snapshot integrity failure")
-            if db.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
-                raise ValueError("snapshot schema mismatch")
-            count = db.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
-        current = destination.lstat()
-        if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
-                info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns):
-            raise ValueError("published snapshot changed")
-        check_sidecars()
-        deadline.check()
-        os.fsync(stream.fileno())
-        _sync_directory(destination.parent)
+    verified = _verify_standalone_snapshot(
+        destination, deadline=deadline, expected_sha256=expected_sha256,
+        expected_size=recorded_size if receipt is not None else None,
+    )
+    _sync_directory(destination.parent)
+    _require_current_artifact(destination, verified.info)
     deadline.check()
     return {"status": "csms-evidence-snapshot-reconciled",
-            "schema_version": CURRENT_SCHEMA_VERSION, "sha256": expected_sha256,
-            "bytes": info.st_size, "open_or_uncertain_transactions": count,
-            "single_database_consistent": True, "writer_admission_frozen": False,
+            "schema_version": CURRENT_SCHEMA_VERSION, "sha256": verified.sha256,
+            "bytes": verified.bytes, "open_or_uncertain_transactions": verified.count,
+            "single_database_consistent": True, "standalone_database_verified": True,
+            "writer_admission_frozen": False,
             "active_schema_handoff_verified": False,
             "canonical_schema_handoff_verified": False, "backup_admitted": False}
 
@@ -521,15 +593,21 @@ def _snapshot_evidence(data_dir, destination, *, deadline, before_publish=None):
                 # If the source and destination share the directory inode,
                 # its existing publication flock is also the copy lock.
                 copy_lock = nullcontext() if same_directory else _source_copy_lock(data_dir)
-                proof = _capture_staged_evidence(source, info, stage, guard,
-                                                 deadline, copy_lock)
+                proof, verified = _capture_staged_evidence(source, info, stage, guard,
+                                                           deadline, copy_lock)
                 if before_publish is not None:
                     before_publish()
-                verify_workspace()
+
+                def verify_artifact(path, *, renamed=False):
+                    verify_workspace()
+                    _require_current_artifact(path, verified.info, renamed=renamed)
+
+                verify_artifact(stage)
                 if _published_or_sidecar(destination, parent_fd):
                     raise FileExistsError("snapshot destination or sidecar already exists")
                 _publish_locked(stage, destination, proof, deadline=deadline,
-                                capacity_check=guard.publication)
+                                capacity_check=guard.publication,
+                                artifact_check=verify_artifact)
                 published = True
     except (OSError, ValueError) as exc:
         # A cleanup failure after final publication is not an unpublished
@@ -580,31 +658,20 @@ def _capture_staged_evidence(source, info, stage, guard, deadline, copy_lock):
                 src.rollback()
                 deadline.check()
                 guard.copying(snapshot_bytes, stage)
-                out.execute("PRAGMA journal_mode=DELETE")
-                if out.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    raise ValueError("snapshot integrity failure")
-                if out.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
-                    raise ValueError("snapshot schema mismatch")
-                if out.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0] != count:
-                    raise ValueError("snapshot transaction boundary mismatch")
+                if out.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+                    raise ValueError("snapshot DELETE journal-mode conversion failed")
     current = source.lstat()
     if (current.st_dev,current.st_ino) != (info.st_dev,info.st_ino):
         raise ValueError("source identity changed")
-    digest = hashlib.sha256()
-    size = 0
-    with stage.open("rb") as stream:
-        for block in iter(lambda:stream.read(1024*1024),b""):
-            deadline.check()
-            digest.update(block)
-            size += len(block)
-        deadline.check()
-        os.fsync(stream.fileno())
-    deadline.check()
+    verified = _verify_standalone_snapshot(stage, deadline=deadline,
+                                           expected_count=count, expected_size=snapshot_bytes)
     proof = {"status":"csms-evidence-snapshot","schema_version":CURRENT_SCHEMA_VERSION,
-             "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
-             "single_database_consistent":True,"writer_admission_frozen":False,
+             "sha256":verified.sha256,"bytes":verified.bytes,
+             "open_or_uncertain_transactions":verified.count,
+             "single_database_consistent":True,"standalone_database_verified":True,
+             "writer_admission_frozen":False,
              "active_schema_handoff_verified":False,"backup_admitted":False}
-    return proof
+    return proof, verified
 
 
 def _owner_deploy_lock():
