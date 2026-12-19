@@ -174,3 +174,19 @@ def test_orphan_capture_intent_is_not_a_snapshot(tmp_path):
     receipt.chmod(0o600)
     with pytest.raises(FileNotFoundError):
         backup.reconcile_snapshot(destination)
+
+
+def test_atomic_publication_never_replaces_destination(tmp_path):
+    source = tmp_path / "source"
+    destination = tmp_path / "destination"
+    source.write_bytes(b"candidate")
+    destination.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        backup._rename_noreplace(source, destination)
+    assert source.read_bytes() == b"candidate"
+    assert destination.read_bytes() == b"existing"
+    destination.unlink()
+    backup._rename_noreplace(source, destination)
+    assert not source.exists()
+    assert destination.read_bytes() == b"candidate"
+    assert destination.stat().st_nlink == 1
