@@ -226,3 +226,24 @@ def test_orphan_discard_refuses_sidecar_and_symlink(tmp_path):
     receipt.symlink_to(stage / "missing")
     with pytest.raises(ValueError, match="unsafe capture receipt"):
         backup.discard_orphan_capture(destination)
+
+
+def test_explicit_digest_cannot_bypass_capture_receipt(tmp_path):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    proof = backup.snapshot_evidence(store.data_dir, destination)
+    expected = proof["sha256"]
+    receipt = backup._receipt_path(destination)
+    assert backup.reconcile_snapshot(destination, expected_sha256=expected)["sha256"] == expected
+    receipt.write_text('{"version":1,"sha256":"' + "0" * 64 + '","bytes":0}')
+    with pytest.raises(ValueError, match="conflicting capture evidence"):
+        backup.reconcile_snapshot(destination, expected_sha256=expected)
+    receipt.write_text("{}")
+    with pytest.raises(ValueError, match="invalid capture receipt"):
+        backup.reconcile_snapshot(destination, expected_sha256=expected)
+    receipt.unlink()
+    assert backup.reconcile_snapshot(destination, expected_sha256=expected)["sha256"] == expected
+    with pytest.raises(FileNotFoundError):
+        backup.reconcile_snapshot(destination)
