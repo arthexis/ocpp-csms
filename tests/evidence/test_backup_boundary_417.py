@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import select
 import signal
@@ -46,6 +47,73 @@ def test_snapshot_is_consistent_and_writers_continue(tmp_path, monkeypatch):
     assert result["sha256"] == hashlib.sha256((stage/"snapshot.db").read_bytes()).hexdigest()
     with pytest.raises(FileExistsError):
         backup.snapshot_evidence(store.data_dir,stage/"snapshot.db")
+
+
+def test_start_transaction_commits_while_snapshot_is_pinned(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "stage"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    earlier = store.commit_start("fixture-before", {
+        "connector_id": 1, "id_tag": "card-before", "meter_start": 0,
+        "timestamp": "2026-12-16T00:00:00Z",
+    })
+    later = None
+    original = sqlite3.connect
+
+    def connect(path, *args, **kwargs):
+        nonlocal later
+        if isinstance(path, Path) and path.name == capture_staging.DATABASE and later is None:
+            # The source read transaction and count are already pinned.
+            # The real EventStore writer opens its own SQLite connection
+            # and must commit all four records before the copy can proceed.
+            later = store.commit_start("fixture-during", {
+                "connector_id": 2, "id_tag": "card-during", "meter_start": 400,
+                "timestamp": "2026-12-16T00:01:00Z",
+            })
+        return original(path, *args, **kwargs)
+
+    def boundary(db):
+        return (
+            db.execute("SELECT transaction_id, state FROM transactions ORDER BY transaction_id").fetchall(),
+            db.execute("SELECT transaction_id FROM events WHERE action = 'StartTransaction' ORDER BY id").fetchall(),
+            db.execute("SELECT transaction_id FROM start_identities ORDER BY transaction_id").fetchall(),
+            db.execute("SELECT last_id FROM transaction_allocator WHERE singleton = 1").fetchone(),
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.sqlite3, "connect", connect)
+        proof = backup.snapshot_evidence(store.data_dir, destination)
+    assert later == earlier + 1
+    assert proof["open_or_uncertain_transactions"] == 1
+    assert proof["standalone_database_verified"]
+    assert not proof["writer_admission_frozen"] and not proof["backup_admitted"]
+    with closing(original(destination.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        assert boundary(db) == (
+            [(earlier, "open")], [(earlier,)], [(earlier,)], (earlier,),
+        )
+    with closing(original(store.path.as_uri() + "?mode=ro", uri=True)) as db:
+        assert boundary(db) == (
+            [(earlier, "open"), (later, "open")],
+            [(earlier,), (later,)], [(earlier,), (later,)], (later,),
+        )
+
+    # Public proof and durable intent expose aggregate metadata only.
+    # The private captured database intentionally retains the evidence.
+    receipt = json.loads(destination.with_name(destination.name + ".capture.json").read_text())
+    assert receipt == {"version": 1, "sha256": proof["sha256"], "bytes": proof["bytes"]}
+    for identifier in ("fixture-before", "fixture-during", "card-before", "card-during"):
+        assert identifier not in json.dumps(proof)
+        assert identifier not in json.dumps(receipt)
+    reconciled = backup.reconcile_snapshot(destination)
+    assert reconciled["open_or_uncertain_transactions"] == 1
+    assert reconciled["sha256"] == proof["sha256"]
+
+    # A subsequent native capture sees the committed writer, rather than
+    # an indefinitely stale transaction or an accidentally frozen master.
+    next_proof = backup.snapshot_evidence(store.data_dir, staging / "next.db")
+    assert next_proof["open_or_uncertain_transactions"] == 2
+    assert next_proof["sha256"] != proof["sha256"]
 
 
 def test_non_wal_and_unsafe_destination_rejected(tmp_path):
