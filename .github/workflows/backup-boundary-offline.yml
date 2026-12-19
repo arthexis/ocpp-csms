@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'src/ocpp_csms/evidence/backup.py'
+      - 'src/ocpp_csms/evidence/capture_staging.py'
       - 'src/ocpp_csms/active_storage.py'
       - 'src/ocpp_csms/owner_lock.py'
       - 'deploy.sh'

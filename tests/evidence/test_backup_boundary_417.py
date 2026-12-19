@@ -1,14 +1,19 @@
 import hashlib
+import os
+import select
+import signal
+import subprocess
+import sys
 import fcntl
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from ocpp_csms.evidence.store import EventStore
-from ocpp_csms.evidence import backup
+from ocpp_csms.evidence import backup, capture_staging
 
 
 def test_snapshot_is_consistent_and_writers_continue(tmp_path, monkeypatch):
@@ -272,18 +277,22 @@ def test_partial_receipt_serialization_never_publishes(tmp_path, monkeypatch):
 def test_receipt_publication_preserves_existing_intent(tmp_path):
     stage = tmp_path / "stage"
     stage.mkdir(mode=0o700)
-    candidate = stage / "candidate.db"
-    candidate.write_bytes(b"candidate")
     destination = stage / "snapshot.db"
     receipt = backup._receipt_path(destination)
     receipt.write_bytes(b"existing intent")
     receipt.chmod(0o600)
-    with pytest.raises(FileExistsError):
-        backup._publish(candidate, destination, {"sha256": "0" * 64, "bytes": 9},
-                        deadline=backup._Deadline(10))
+    with backup._publication_lock(destination) as parent_fd:
+        with capture_staging.capture_workspace(destination, parent_fd) as (candidate, verify):
+            candidate.touch(mode=0o600)
+            candidate.write_bytes(b"candidate")
+            verify()
+            with pytest.raises(FileExistsError):
+                backup._publish_locked(candidate, destination, {"sha256": "0" * 64, "bytes": 9},
+                                       deadline=backup._Deadline(10), capacity_check=None)
+            assert candidate.read_bytes() == b"candidate"
     assert receipt.read_bytes() == b"existing intent"
-    assert candidate.exists()
     assert not destination.exists()
+    assert list(stage.iterdir()) == [receipt]
 
 
 @pytest.mark.parametrize("size", [None, True, 0, -1, "4096", 1.5, 1])
@@ -369,10 +378,11 @@ def test_active_capture_shares_one_deadline_across_probes_and_snapshot(tmp_path,
         clock[0] += 3
         return store.data_dir
 
-    def capture(data_dir, destination, *, deadline):
+    def capture(data_dir, destination, *, deadline, before_publish):
         assert deadline.end == 105.0
         assert deadline.remaining() == 2.0
-        return original_snapshot(data_dir, destination, deadline=deadline)
+        return original_snapshot(data_dir, destination, deadline=deadline,
+                                 before_publish=before_publish)
 
     with monkeypatch.context() as patch:
         patch.setattr(backup.time, "monotonic", lambda: clock[0])
@@ -736,3 +746,313 @@ def test_capacity_drop_interrupts_pinned_source_scan(tmp_path, monkeypatch):
         "connector_id": 1, "id_tag": "fixture", "meter_start": 0,
         "timestamp": "2026-12-16T00:00:00Z",
     }) > 0
+
+
+# A fresh Python process uses the real code, SQLite and kernel flocks. The
+# parent kills it at an acknowledged boundary; no exception/atexit cleanup
+# can run. No live service, hardware or systemctl is involved.
+_CRASH_CHILD = r"""
+import os
+from pathlib import Path
+import signal
+import sqlite3
+import sys
+from ocpp_csms.evidence import backup, capture_staging
+
+source, destination, lock, phase = sys.argv[1:]
+source, destination, lock = Path(source), Path(destination), Path(lock)
+
+def pause():
+    print("ready", flush=True)
+    while True:
+        signal.pause()
+
+if phase == "mkdir":
+    original = os.mkdir
+    def mkdir(path, *args, **kwargs):
+        original(path, *args, **kwargs)
+        if path == capture_staging.workspace_name(destination):
+            pause()
+    os.mkdir = mkdir
+elif phase == "copy":
+    original = sqlite3.connect
+    class PausingSource(sqlite3.Connection):
+        def backup(self, target, *, pages, progress, sleep):
+            def after_batch(status, remaining, total):
+                progress(status, remaining, total)
+                if remaining > 0:
+                    pause()
+            return super().backup(target, pages=pages, progress=after_batch, sleep=sleep)
+    def connect(path, *args, **kwargs):
+        if isinstance(path, str) and path.endswith("?mode=ro"):
+            kwargs["factory"] = PausingSource
+        return original(path, *args, **kwargs)
+    sqlite3.connect = connect
+elif phase == "pending":
+    def dump(value, stream):
+        stream.write('{"version":')
+        stream.flush()
+        os.fsync(stream.fileno())
+        pause()
+    backup.json.dump = dump
+elif phase in ("receipt", "published"):
+    original = backup._rename_noreplace
+    def rename(stage, target):
+        if target == destination and phase == "receipt":
+            pause()
+        original(stage, target)
+        if target == destination and phase == "published":
+            pause()
+    backup._rename_noreplace = rename
+elif phase == "cleanup":
+    original = os.unlink
+    def unlink(path, *args, **kwargs):
+        original(path, *args, **kwargs)
+        if path == capture_staging.DATABASE:
+            pause()
+    os.unlink = unlink
+    backup.discard_orphan_capture(destination)
+    raise AssertionError("recovery did not reach crash point")
+else:
+    raise AssertionError(phase)
+
+if lock.exists():
+    backup._owner_deploy_lock = lambda: lock
+    backup.active_storage = lambda **kwargs: source
+    backup.snapshot_active_evidence(source.parent, destination, timeout=30)
+else:
+    backup.snapshot_evidence(source, destination, timeout=30)
+raise AssertionError("capture did not reach crash point")
+"""
+
+
+@contextmanager
+def _paused_capture(source, destination, lock, phase):
+    child = subprocess.Popen(
+        [sys.executable, "-u", "-c", _CRASH_CHILD, str(source), str(destination),
+         str(lock), phase],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        readable, _, _ = select.select([child.stdout], [], [], 15)
+        assert readable, "child never reached injected crash boundary"
+        line = child.stdout.readline()
+        if line != "ready\n":
+            _, stderr = child.communicate(timeout=5)
+            pytest.fail(f"child exited before crash boundary: {line!r} {stderr}")
+        yield
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=5)
+    assert child.returncode == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("phase,active", [
+    ("mkdir", False),
+    ("copy", False),
+    ("pending", True),
+    ("receipt", True),
+    ("published", False),
+    ("published", True),
+])
+def test_sigkill_capture_recovery_preserves_only_published_artifacts(
+        tmp_path, phase, active):
+    store = EventStore(tmp_path / "source")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("CREATE TABLE disposable_crash_fixture (payload BLOB)")
+        db.execute("INSERT INTO disposable_crash_fixture VALUES (zeroblob(1048576))")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    receipt = backup._receipt_path(destination)
+    workspace = staging / capture_staging.workspace_name(destination)
+    lock = tmp_path / "deploy.lock"
+    if active:
+        lock.touch(mode=0o600)
+
+    with _paused_capture(store.data_dir, destination, lock, phase):
+        assert workspace.is_dir()
+        # Recovery cannot reclaim the live process's workspace or intent.
+        with pytest.raises(BlockingIOError):
+            backup.discard_orphan_capture(destination)
+        if phase == "mkdir":
+            assert list(workspace.iterdir()) == []
+        elif phase == "pending":
+            assert (workspace / capture_staging.PENDING_RECEIPT).exists()
+            assert not receipt.exists()
+        elif phase == "receipt":
+            assert receipt.exists() and not destination.exists()
+        elif phase == "published":
+            assert destination.exists() and receipt.exists()
+    if active:
+        with lock.open("r+") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if phase == "published":
+        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
+        old_receipt = receipt.read_bytes()
+        assert backup.discard_orphan_capture(destination)
+        assert not workspace.exists()
+        assert receipt.read_bytes() == old_receipt
+        assert backup.reconcile_snapshot(destination)["sha256"] == digest
+        with pytest.raises(FileExistsError):
+            backup.discard_orphan_capture(destination)
+    else:
+        assert not destination.exists()
+        with pytest.raises(FileExistsError):
+            backup.snapshot_evidence(store.data_dir, destination)
+        assert backup.discard_orphan_capture(destination)
+        assert list(staging.iterdir()) == []
+        assert not backup.discard_orphan_capture(destination)
+        proof = backup.snapshot_evidence(store.data_dir, destination)
+        assert backup.reconcile_snapshot(destination)["sha256"] == proof["sha256"]
+
+
+def _abandoned_workspace(destination):
+    # Create a real durable ownership marker, then leave the workspace as
+    # though the process died and the publication flock was released.
+    with backup._publication_lock(destination) as parent_fd:
+        stage, _ = capture_staging._create_workspace(destination, parent_fd)
+        fd = os.open(stage, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(b"disposable fixture")
+    return stage
+
+
+def test_sigkill_during_recovery_can_resume_idempotently(tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    stage = _abandoned_workspace(destination)
+    receipt = backup._receipt_path(destination)
+    receipt.touch(mode=0o600)
+    pending = stage.parent / capture_staging.PENDING_RECEIPT
+    pending.touch(mode=0o600)
+    with _paused_capture(tmp_path, destination, tmp_path / "unused-lock", "cleanup"):
+        assert not stage.exists()
+        assert (stage.parent / capture_staging._MARKER).exists()
+        with pytest.raises(BlockingIOError):
+            backup.discard_orphan_capture(destination)
+    assert backup.discard_orphan_capture(destination)
+    assert list(staging.iterdir()) == []
+    assert not backup.discard_orphan_capture(destination)
+
+
+@pytest.mark.parametrize("unsafe", ["unknown", "directory", "symlink", "hardlink",
+                                    "bad-marker", "missing-marker", "permissions"])
+def test_recovery_refuses_unverifiable_workspace_without_partial_deletion(tmp_path, unsafe):
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    stage = _abandoned_workspace(destination)
+    original = stage.read_bytes()
+    workspace = stage.parent
+    receipt = backup._receipt_path(destination)
+    receipt.touch(mode=0o600)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"keep")
+    sidecar = workspace / (capture_staging.DATABASE + "-wal")
+    if unsafe == "unknown":
+        (workspace / "unknown").touch(mode=0o600)
+    elif unsafe == "directory":
+        sidecar.mkdir(mode=0o700)
+    elif unsafe == "symlink":
+        sidecar.symlink_to(outside)
+    elif unsafe == "hardlink":
+        sidecar.hardlink_to(outside)
+    elif unsafe == "bad-marker":
+        (workspace / capture_staging._MARKER).write_bytes(b"not our marker")
+    elif unsafe == "missing-marker":
+        (workspace / capture_staging._MARKER).unlink()
+    else:
+        stage.chmod(0o644)
+    with pytest.raises((ValueError, OSError)):
+        backup.discard_orphan_capture(destination)
+    assert stage.read_bytes() == original
+    assert outside.read_bytes() == b"keep"
+    assert receipt.exists()
+
+
+def test_recovery_leaves_other_destinations_and_legacy_workspaces_untouched(tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    first = staging / "first.db"
+    second = staging / "second.db"
+    first_stage = _abandoned_workspace(first)
+    second_stage = _abandoned_workspace(second)
+    legacy = staging / ".csms-backup-legacy"
+    legacy.mkdir(mode=0o700)
+    legacy_file = legacy / "evidence.sqlite3"
+    legacy_file.write_bytes(b"unmarked")
+    assert backup.discard_orphan_capture(first)
+    assert not first_stage.parent.exists()
+    assert second_stage.read_bytes() == b"disposable fixture"
+    assert legacy_file.read_bytes() == b"unmarked"
+    assert backup.discard_orphan_capture(second)
+    assert list(staging.iterdir()) == [legacy]
+
+
+def test_recovery_handles_partial_marker_only_before_payload(tmp_path):
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    name = capture_staging.workspace_name(destination)
+    workspace = staging / name
+    workspace.mkdir(mode=0o700)
+    marker = workspace / capture_staging._MARKER
+    marker.write_bytes(capture_staging._marker_bytes(name)[:10])
+    marker.chmod(0o600)
+    assert backup.discard_orphan_capture(destination)
+    assert not workspace.exists()
+
+
+def test_successful_publication_with_cleanup_failure_requires_reconciliation(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    workspace = staging / capture_staging.workspace_name(destination)
+
+    def fail(*args, **kwargs):
+        raise OSError("injected cleanup failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(capture_staging, "discard_workspace", fail)
+        with pytest.raises(backup.SnapshotPublicationUncertain) as error:
+            backup.snapshot_evidence(store.data_dir, destination)
+    assert destination.exists() and workspace.exists()
+    assert backup.discard_orphan_capture(destination)
+    assert backup.reconcile_snapshot(destination)["sha256"] == error.value.proof["sha256"]
+
+
+def test_source_and_staging_directory_can_share_existing_flock(tmp_path):
+    data_dir = tmp_path / "source"
+    data_dir.mkdir(mode=0o700)
+    store = EventStore(data_dir)
+    destination = data_dir / "snapshot.db"
+    proof = backup.snapshot_evidence(store.data_dir, destination)
+    assert backup.reconcile_snapshot(destination)["sha256"] == proof["sha256"]
+
+
+def test_capture_refuses_changed_workspace_marker_before_publication(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    original = backup._capture_staged_evidence
+
+    def copy(*args, **kwargs):
+        proof = original(*args, **kwargs)
+        stage = args[2]
+        (stage.parent / capture_staging._MARKER).write_bytes(b"changed")
+        return proof
+
+    monkeypatch.setattr(backup, "_capture_staged_evidence", copy)
+    with pytest.raises(ValueError, match="ownership marker"):
+        backup.snapshot_evidence(store.data_dir, destination)
+    workspace = staging / capture_staging.workspace_name(destination)
+    assert not destination.exists()
+    assert not backup._receipt_path(destination).exists()
+    assert (workspace / capture_staging.DATABASE).exists()
+    with pytest.raises(ValueError, match="ownership marker"):
+        backup.discard_orphan_capture(destination)

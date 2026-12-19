@@ -19,8 +19,13 @@ budget a full pinned database and a full rollback-journal allowance before
 copying. Recheck at each backup batch and before publication. This is a
 conservative local admission guard, not a filesystem quota or reservation
 against unrelated writers, nor a bound on arbitrary future WAL growth.
+
+Every destination has one owner-marked staging workspace. Its creation,
+capture, publication and cleanup share the destination-parent flock. After
+an abrupt exit, explicit orphan recovery reclaims only recognized private
+workspace files and never deletes a published database or its receipt.
 """
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass
 import ctypes
 import errno
@@ -31,10 +36,10 @@ import os
 from pathlib import Path
 import sqlite3
 import stat
-import tempfile
 import time
 
 from ocpp_csms.active_storage import active_storage
+from ocpp_csms.evidence import capture_staging
 from ocpp_csms.owner_lock import owner_lock_path, validate_owner_lock
 from ocpp_csms.schema import CURRENT_SCHEMA_VERSION, DATABASE_FILENAME
 
@@ -275,47 +280,71 @@ def _rename_noreplace(stage, destination):
 
 @contextmanager
 def _publication_lock(destination):
-    """Serialize publication and orphan recovery, including raw captures."""
+    """Serialize capture, publication and orphan recovery in a private directory."""
     fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if info.st_uid != os.geteuid() or info.st_mode & 0o077:
             raise ValueError("private staging required")
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)
 
 
+def _entry_stat(parent_fd, name):
+    try:
+        return os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _published_or_sidecar(destination, parent_fd):
+    return any(_entry_stat(parent_fd, destination.name + suffix) is not None
+               for suffix in ("", "-wal", "-shm", "-journal"))
+
+
+def _require_unused_destination(destination, parent_fd):
+    if (_published_or_sidecar(destination, parent_fd)
+            or _entry_stat(parent_fd, _receipt_path(destination).name) is not None):
+        raise FileExistsError("snapshot destination already exists")
+    if _entry_stat(parent_fd, capture_staging.workspace_name(destination)) is not None:
+        raise FileExistsError("snapshot workspace exists; explicit orphan recovery required")
+
+
 def discard_orphan_capture(destination):
-    """Explicitly discard an unpublished intent; never remove a database."""
+    """Reclaim an inactive workspace and unpublished receipt for one destination.
+
+    If the final database or any destination sidecar exists, preserve all
+    published artifacts and the receipt; only a validated workspace may be
+    reclaimed. Never publish recovered staging data.
+    """
     destination = Path(destination)
     if not destination.is_absolute():
         raise ValueError("absolute path required")
-    with _publication_lock(destination):
-        if os.path.lexists(destination) or any(
-                os.path.lexists(str(destination) + suffix)
-                for suffix in ("-wal", "-shm", "-journal")):
-            raise FileExistsError("published snapshot or sidecar exists")
-        receipt = _receipt_path(destination)
-        try:
-            info = receipt.lstat()
-        except FileNotFoundError:
-            return False
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077 or info.st_nlink != 1):
+    with _publication_lock(destination) as parent_fd:
+        published = _published_or_sidecar(destination, parent_fd)
+        receipt_name = _receipt_path(destination).name
+        info = None if published else _entry_stat(parent_fd, receipt_name)
+        # Validate the orphan receipt before performing any deletion.
+        if info is not None and (
+                not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1
+                or info.st_dev != os.fstat(parent_fd).st_dev):
             raise ValueError("unsafe capture receipt")
-        receipt.unlink()
-        _sync_directory(destination.parent)
-        return True
-
-
-def _publish(stage, destination, proof, *, deadline, capacity_check=None):
-    deadline.check()
-    with _publication_lock(destination):
-        _publish_locked(stage, destination, proof, deadline=deadline,
-                        capacity_check=capacity_check)
-    deadline.confirm_publication(proof)
+        reclaimed = capture_staging.discard_workspace(destination, parent_fd)
+        if published:
+            if not reclaimed:
+                raise FileExistsError("published snapshot or sidecar exists")
+            return True
+        if info is not None:
+            current = _entry_stat(parent_fd, receipt_name)
+            if current is None or (current.st_dev, current.st_ino) != (info.st_dev, info.st_ino):
+                raise ValueError("capture receipt replaced")
+            os.unlink(receipt_name, dir_fd=parent_fd)
+            os.fsync(parent_fd)
+            reclaimed = True
+        return reclaimed
 
 
 def _publish_locked(stage, destination, proof, *, deadline, capacity_check):
@@ -327,11 +356,11 @@ def _publish_locked(stage, destination, proof, *, deadline, capacity_check):
         raise FileExistsError("snapshot destination already exists")
     receipt = _receipt_path(destination)
     # Persist intent before publication; an orphan intent alone never proves capture.
-    # Stage the receipt inside the existing private capture directory.
+    # The pending receipt is a recognized file in the owner workspace.
     # A crash during serialization cannot expose a partial final receipt.
-    with tempfile.TemporaryDirectory(dir=stage.parent, prefix=".receipt-") as tmp:
-        pending = Path(tmp) / "capture.json"
-        fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    pending = stage.parent / capture_staging.PENDING_RECEIPT
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
         with os.fdopen(fd, "w") as stream:
             json.dump({"version": 1, "sha256": proof["sha256"],
                        "bytes": proof["bytes"]}, stream)
@@ -344,6 +373,8 @@ def _publish_locked(stage, destination, proof, *, deadline, capacity_check):
         # if time expires. An orphan intent alone never proves publication.
         _sync_directory(destination.parent)
         _sync_directory(pending.parent)
+    finally:
+        pending.unlink(missing_ok=True)
     deadline.check()
     if capacity_check is not None:
         capacity_check()
@@ -456,7 +487,7 @@ def snapshot_evidence(data_dir, destination, *, timeout=10):
     return _snapshot_evidence(data_dir, destination, deadline=_Deadline(timeout))
 
 
-def _snapshot_evidence(data_dir, destination, *, deadline):
+def _snapshot_evidence(data_dir, destination, *, deadline, before_publish=None):
     deadline.check()
     data_dir, destination = Path(data_dir), Path(destination)
     if not data_dir.is_absolute() or not destination.is_absolute():
@@ -471,80 +502,108 @@ def _snapshot_evidence(data_dir, destination, *, deadline):
             or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.geteuid()
             or parent.st_mode & 0o077):
         raise ValueError("owner-local source and private staging required")
-    if os.path.lexists(destination) or os.path.lexists(_receipt_path(destination)) or any(os.path.lexists(str(destination)+s)
-            for s in ("-wal","-shm","-journal")):
-        raise FileExistsError("snapshot destination already exists")
-    guard = _StorageGuard(source, destination.parent, deadline)
-    # Cheap lower-bound preflight before creating a staging directory; the
-    # authoritative DB allocation includes uncheckpointed WAL pages below.
-    guard.copying(info.st_size)
-    with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".csms-backup-") as tmp:
-        stage = Path(tmp)/"evidence.sqlite3"
-        with _source_copy_lock(data_dir):
+    proof = None
+    published = False
+    try:
+        with _publication_lock(destination) as parent_fd:
+            locked_parent = os.fstat(parent_fd)
+            if (locked_parent.st_dev, locked_parent.st_ino) != (parent.st_dev, parent.st_ino):
+                raise ValueError("snapshot staging parent replaced")
+            _require_unused_destination(destination, parent_fd)
+            guard = _StorageGuard(source, destination.parent, deadline)
+            # Cheap preflight precedes creation of the durable workspace;
+            # the pinned DB's exact allocation is checked in the copy.
             guard.copying(info.st_size)
-            with deadline.connection(source.as_uri()+"?mode=ro", uri=True) as src:
-                src.execute("PRAGMA query_only=ON")
-                if src.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-                    raise ValueError("WAL required for non-disruptive capture")
-                src.execute("BEGIN")
-                if src.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
-                    raise ValueError("unsupported evidence schema")
-                # The pinned logical page count includes committed WAL pages
-                # not yet checkpointed into the main file.
-                page_count = src.execute("PRAGMA page_count").fetchone()[0]
-                page_size = src.execute("PRAGMA page_size").fetchone()[0]
-                if (page_count <= 0 or not 512 <= page_size <= 65536
-                        or page_size & (page_size - 1)):
-                    raise InsufficientSnapshotCapacity("unverifiable snapshot page geometry")
-                snapshot_bytes = page_count * page_size
-                guard.copying(snapshot_bytes)
-                # No BEGIN IMMEDIATE or checkpoint on source; concurrent
-                # safety messages can commit while the copy lock is held.
-                with guard.source_scan(src, snapshot_bytes):
-                    count = src.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
-                guard.copying(snapshot_bytes)
-                fd = os.open(stage,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-                os.close(fd)
-
-                def copy_progress(_status, _remaining, total):
-                    deadline.check()
-                    if total > page_count:
-                        raise InsufficientSnapshotCapacity("snapshot grew beyond admitted page budget")
-                    guard.copying(snapshot_bytes, stage)
-
-                with deadline.connection(stage) as out:
-                    guard.copying(snapshot_bytes, stage)
-                    src.backup(out, pages=64, progress=copy_progress, sleep=0.01)
-                    src.rollback()
-                    deadline.check()
-                    guard.copying(snapshot_bytes, stage)
-                    out.execute("PRAGMA journal_mode=DELETE")
-                    if out.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                        raise ValueError("snapshot integrity failure")
-                    if out.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
-                        raise ValueError("snapshot schema mismatch")
-                    if out.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0] != count:
-                        raise ValueError("snapshot transaction boundary mismatch")
-        current = source.lstat()
-        if (current.st_dev,current.st_ino) != (info.st_dev,info.st_ino):
-            raise ValueError("source identity changed")
-        digest = hashlib.sha256()
-        size = 0
-        with stage.open("rb") as stream:
-            for block in iter(lambda:stream.read(1024*1024),b""):
-                deadline.check()
-                digest.update(block)
-                size += len(block)
-            deadline.check()
-            os.fsync(stream.fileno())
-        deadline.check()
-        proof = {"status":"csms-evidence-snapshot","schema_version":CURRENT_SCHEMA_VERSION,
-                 "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
-                 "single_database_consistent":True,"writer_admission_frozen":False,
-                 "active_schema_handoff_verified":False,"backup_admitted":False}
-        _publish(stage, destination, proof, deadline=deadline,
-                 capacity_check=guard.publication)
+            with capture_staging.capture_workspace(destination, parent_fd) as (stage, verify_workspace):
+                data_info = data_dir.lstat()
+                same_directory = ((data_info.st_dev, data_info.st_ino)
+                                  == (locked_parent.st_dev, locked_parent.st_ino))
+                # If the source and destination share the directory inode,
+                # its existing publication flock is also the copy lock.
+                copy_lock = nullcontext() if same_directory else _source_copy_lock(data_dir)
+                proof = _capture_staged_evidence(source, info, stage, guard,
+                                                 deadline, copy_lock)
+                if before_publish is not None:
+                    before_publish()
+                verify_workspace()
+                if _published_or_sidecar(destination, parent_fd):
+                    raise FileExistsError("snapshot destination or sidecar already exists")
+                _publish_locked(stage, destination, proof, deadline=deadline,
+                                capacity_check=guard.publication)
+                published = True
+    except (OSError, ValueError) as exc:
+        # A cleanup failure after final publication is not an unpublished
+        # capture. Preserve evidence and require explicit reconciliation.
+        if published:
+            raise SnapshotPublicationUncertain(proof) from exc
+        raise
     deadline.confirm_publication(proof)
+    return proof
+
+
+def _capture_staged_evidence(source, info, stage, guard, deadline, copy_lock):
+    with copy_lock:
+        guard.copying(info.st_size)
+        with deadline.connection(source.as_uri()+"?mode=ro", uri=True) as src:
+            src.execute("PRAGMA query_only=ON")
+            if src.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                raise ValueError("WAL required for non-disruptive capture")
+            src.execute("BEGIN")
+            if src.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+                raise ValueError("unsupported evidence schema")
+            # The pinned logical page count includes committed WAL pages
+            # not yet checkpointed into the main file.
+            page_count = src.execute("PRAGMA page_count").fetchone()[0]
+            page_size = src.execute("PRAGMA page_size").fetchone()[0]
+            if (page_count <= 0 or not 512 <= page_size <= 65536
+                    or page_size & (page_size - 1)):
+                raise InsufficientSnapshotCapacity("unverifiable snapshot page geometry")
+            snapshot_bytes = page_count * page_size
+            guard.copying(snapshot_bytes)
+            # No BEGIN IMMEDIATE or checkpoint on source; concurrent
+            # safety messages can commit while the copy lock is held.
+            with guard.source_scan(src, snapshot_bytes):
+                count = src.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
+            guard.copying(snapshot_bytes)
+            fd = os.open(stage,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+            os.close(fd)
+
+            def copy_progress(_status, _remaining, total):
+                deadline.check()
+                if total > page_count:
+                    raise InsufficientSnapshotCapacity("snapshot grew beyond admitted page budget")
+                guard.copying(snapshot_bytes, stage)
+
+            with deadline.connection(stage) as out:
+                guard.copying(snapshot_bytes, stage)
+                src.backup(out, pages=64, progress=copy_progress, sleep=0.01)
+                src.rollback()
+                deadline.check()
+                guard.copying(snapshot_bytes, stage)
+                out.execute("PRAGMA journal_mode=DELETE")
+                if out.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                    raise ValueError("snapshot integrity failure")
+                if out.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+                    raise ValueError("snapshot schema mismatch")
+                if out.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0] != count:
+                    raise ValueError("snapshot transaction boundary mismatch")
+    current = source.lstat()
+    if (current.st_dev,current.st_ino) != (info.st_dev,info.st_ino):
+        raise ValueError("source identity changed")
+    digest = hashlib.sha256()
+    size = 0
+    with stage.open("rb") as stream:
+        for block in iter(lambda:stream.read(1024*1024),b""):
+            deadline.check()
+            digest.update(block)
+            size += len(block)
+        deadline.check()
+        os.fsync(stream.fileno())
+    deadline.check()
+    proof = {"status":"csms-evidence-snapshot","schema_version":CURRENT_SCHEMA_VERSION,
+             "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
+             "single_database_consistent":True,"writer_admission_frozen":False,
+             "active_schema_handoff_verified":False,"backup_admitted":False}
     return proof
 
 
@@ -582,27 +641,18 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
         deadline.check()
         if before is None:
             raise ValueError("active schema unavailable")
-        with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".active-schema-") as tmp:
-            stage = Path(tmp)/"snapshot.db"
-            try:
-                proof = _snapshot_evidence(before, stage, deadline=deadline)
-            except SnapshotPublicationUncertain as exc:
-                # An uncertain *private intermediate* is not a published
-                # final destination. The enclosing staging dir is discarded.
-                deadline.check()
-                raise OSError("internal snapshot staging uncertain") from exc
+        def verify_active_schema():
             check_lock()
             deadline.check()
             after = active_storage(storage_root=storage_root, deadline=deadline.end)
             deadline.check()
             if after != before:
                 raise ValueError("active schema changed during snapshot")
-            if any(os.path.lexists(str(destination)+s) for s in ("-wal","-shm","-journal")):
-                raise ValueError("unsafe snapshot destination sidecar")
-            guard = _StorageGuard(Path(before) / DATABASE_FILENAME, destination.parent, deadline)
-            _publish(stage, destination, proof, deadline=deadline,
-                     capacity_check=guard.publication)
-        deadline.confirm_publication(proof)
+
+        # One workspace and one final publication, not an intermediate
+        # published copy nested inside a second anonymous temporary tree.
+        proof = _snapshot_evidence(before, destination, deadline=deadline,
+                                   before_publish=verify_active_schema)
         return {**proof,"canonical_deploy_lock_held_during_capture":True,
                 "active_schema_rechecked":True,"active_schema_handoff_verified":False,
                 "canonical_schema_handoff_verified":True,
