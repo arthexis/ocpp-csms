@@ -71,7 +71,9 @@ def test_active_handoff_lock_is_held_until_publication(tmp_path, monkeypatch):
         return store.data_dir
     monkeypatch.setattr(backup,"active_storage",live)
     proof = backup.snapshot_active_evidence(storage,stage/"snapshot.db")
-    assert proof["active_schema_handoff_verified"]
+    assert not proof["active_schema_handoff_verified"]
+    assert proof["canonical_schema_handoff_verified"]
+    assert proof["schema_handoff_authority"] == "canonical_owner_deploy_lock"
     assert not proof["noncooperating_cutover_excluded"] and not proof["backup_admitted"]
     with lock.open("r+") as stream:
         fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
