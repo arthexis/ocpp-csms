@@ -3,6 +3,7 @@ import fcntl
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -464,3 +465,274 @@ def test_active_capture_rejects_invalid_timeout_before_any_probe(tmp_path, monke
     monkeypatch.setattr(backup, "_owner_deploy_lock", unexpected)
     with pytest.raises(ValueError, match="invalid snapshot timeout"):
         backup.snapshot_active_evidence(tmp_path, tmp_path / "snapshot.db", timeout=timeout)
+
+
+def _mock_capacity(monkeypatch, available, *, inodes=1000):
+    def volume(path):
+        free = available() if callable(available) else available
+        return backup._VolumeCapacity(path.stat().st_dev, 1, free, inodes)
+    monkeypatch.setattr(backup, "_volume_capacity", volume)
+
+
+def test_capacity_uses_owner_available_blocks_and_inodes(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup.os, "statvfs", lambda path: SimpleNamespace(
+        f_frsize=4096, f_bavail=2, f_bfree=1000, f_blocks=1000,
+        f_files=100, f_favail=1, f_ffree=80, f_fsid=42,
+    ))
+    capacity = backup._volume_capacity(tmp_path)
+    assert capacity.available_bytes == 8192
+    assert capacity.available_inodes == 1
+
+
+def test_shared_low_capacity_defers_before_opening_sqlite(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    needed = (backup._LIVE_FREE_BYTES + backup._STAGE_MARGIN_BYTES
+              + 2 * store.path.stat().st_size)
+    _mock_capacity(monkeypatch, needed - 1)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("SQLite opened before initial capacity admission")
+    monkeypatch.setattr(backup.sqlite3, "connect", unexpected)
+    with pytest.raises(backup.InsufficientSnapshotCapacity, match="shared live and staging"):
+        backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+def test_shared_low_inode_capacity_defers_capture(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    _mock_capacity(monkeypatch, 10**12,
+                   inodes=backup._LIVE_FREE_INODES + backup._STAGE_FREE_INODES - 1)
+    with pytest.raises(backup.InsufficientSnapshotCapacity, match="storage headroom"):
+        backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+def test_pinned_page_budget_includes_uncheckpointed_wal_pages(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    # Keep the real WAL open and prohibit automatic checkpointing on this
+    # fixture's writer. Its committed database grows beyond the main file.
+    with closing(sqlite3.connect(store.path)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE disposable_wal_growth (payload BLOB)")
+        writer.execute("INSERT INTO disposable_wal_growth VALUES (zeroblob(1048576))")
+        writer.commit()
+        main_bytes = store.path.stat().st_size
+        logical_bytes = (writer.execute("PRAGMA page_size").fetchone()[0]
+                         * writer.execute("PRAGMA page_count").fetchone()[0])
+        assert logical_bytes > main_bytes
+        wal_bytes = Path(str(store.path) + "-wal").stat().st_size
+        live_reserve = max(backup._LIVE_FREE_BYTES, wal_bytes)
+        _mock_capacity(monkeypatch, live_reserve + backup._STAGE_MARGIN_BYTES + 2 * main_bytes)
+        with pytest.raises(backup.InsufficientSnapshotCapacity, match="shared live and staging"):
+            backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+        assert list(staging.iterdir()) == []
+        writer.execute("INSERT INTO disposable_wal_growth VALUES (zeroblob(16))")
+        writer.commit()
+
+
+@pytest.mark.parametrize("separate,live_ok,stage_ok,expected", [
+    (True, False, True, "live storage"),
+    (True, True, False, "staging capacity"),
+    (False, True, True, "shared live and staging"),
+    (True, True, True, None),
+])
+def test_capacity_distinguishes_shared_and_separate_volume_pools(
+        tmp_path, monkeypatch, separate, live_ok, stage_ok, expected):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    guard = backup._StorageGuard(store.path, staging, backup._Deadline(10))
+    # Simulate a second device without creating a privileged mount.
+    guard.staging_device = guard.source_device + 1
+    size = store.path.stat().st_size
+    live_available = backup._LIVE_FREE_BYTES if live_ok else backup._LIVE_FREE_BYTES - 1
+    staging_required = 2 * size + backup._STAGE_MARGIN_BYTES
+    stage_available = staging_required if stage_ok else staging_required - 1
+
+    def volume(path):
+        if path == store.data_dir:
+            return backup._VolumeCapacity(guard.source_device, 1, live_available, 1000)
+        return backup._VolumeCapacity(guard.staging_device, 2 if separate else 1,
+                                      stage_available, 1000)
+
+    monkeypatch.setattr(backup, "_volume_capacity", volume)
+    if expected:
+        with pytest.raises(backup.InsufficientSnapshotCapacity, match=expected):
+            guard.copying(size)
+    else:
+        guard.copying(size)
+
+
+def test_live_reserve_adapts_to_observed_wal_growth(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    with closing(sqlite3.connect(store.path)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("CREATE TABLE disposable_wal_growth (payload BLOB)")
+        writer.execute("INSERT INTO disposable_wal_growth VALUES (zeroblob(1048576))")
+        writer.commit()
+        wal_bytes = Path(str(store.path) + "-wal").stat().st_size
+        # Exercise the growth-based branch without allocating a huge fixture.
+        monkeypatch.setattr(backup, "_LIVE_FREE_BYTES", 4096)
+        size = store.path.stat().st_size
+        available = backup._LIVE_FREE_BYTES + backup._STAGE_MARGIN_BYTES + 2 * size
+        assert wal_bytes > backup._LIVE_FREE_BYTES
+        _mock_capacity(monkeypatch, available)
+        with pytest.raises(backup.InsufficientSnapshotCapacity, match="shared live and staging"):
+            backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert list(staging.iterdir()) == []
+
+
+def test_copy_aborts_on_capacity_drop_during_real_backup_batch(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("CREATE TABLE disposable_copy_growth (payload BLOB)")
+        db.execute("INSERT INTO disposable_copy_growth VALUES (zeroblob(1048576))")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    dropped = False
+    original = sqlite3.connect
+
+    class CapacityDroppingSource(sqlite3.Connection):
+        def backup(self, target, *, pages, progress, sleep):
+            def after_batch(status, remaining, total):
+                nonlocal dropped
+                assert pages == 64
+                assert remaining > 0 and total > pages
+                dropped = True
+                progress(status, remaining, total)
+            return super().backup(target, pages=pages, progress=after_batch, sleep=sleep)
+
+    def connect(path, *args, **kwargs):
+        if isinstance(path, str) and path.endswith("?mode=ro"):
+            kwargs["factory"] = CapacityDroppingSource
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        _mock_capacity(patch, lambda: backup._LIVE_FREE_BYTES - 1 if dropped else 10**12)
+        patch.setattr(backup.sqlite3, "connect", connect)
+        with pytest.raises(backup.InsufficientSnapshotCapacity, match="shared live and staging"):
+            backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert dropped
+    assert list(staging.iterdir()) == []
+    assert store.commit_start("fixture", {
+        "connector_id": 1, "id_tag": "fixture", "meter_start": 0,
+        "timestamp": "2026-12-16T00:00:00Z",
+    }) > 0
+    assert backup.snapshot_evidence(store.data_dir, staging / "retry.db")["single_database_consistent"]
+
+
+def test_capacity_drop_after_receipt_sync_prevents_publication(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    original = backup._sync_directory
+    dropped = False
+
+    def sync(path):
+        nonlocal dropped
+        original(path)
+        if backup._receipt_path(destination).exists():
+            dropped = True
+
+    with monkeypatch.context() as patch:
+        _mock_capacity(patch, lambda: backup._LIVE_FREE_BYTES - 1 if dropped else 10**12)
+        patch.setattr(backup, "_sync_directory", sync)
+        with pytest.raises(backup.InsufficientSnapshotCapacity, match="storage headroom"):
+            backup.snapshot_evidence(store.data_dir, destination)
+    assert not destination.exists()
+    assert backup._receipt_path(destination).exists()
+    assert backup.discard_orphan_capture(destination)
+    assert list(staging.iterdir()) == []
+
+
+def test_active_capture_rechecks_capacity_before_outer_publication(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    lock = tmp_path / "deploy.lock"
+    lock.touch(mode=0o600)
+    probes = []
+
+    def active(**kwargs):
+        probes.append(True)
+        return store.data_dir
+
+    monkeypatch.setattr(backup, "_owner_deploy_lock", lambda: lock)
+    monkeypatch.setattr(backup, "active_storage", active)
+    _mock_capacity(monkeypatch,
+                   lambda: backup._LIVE_FREE_BYTES - 1 if len(probes) > 1 else 10**12)
+    with pytest.raises(backup.InsufficientSnapshotCapacity, match="storage headroom"):
+        backup.snapshot_active_evidence(tmp_path, staging / "snapshot.db")
+    assert len(probes) == 2
+    assert list(staging.iterdir()) == []
+
+
+def test_source_copy_lock_defers_competing_snapshot_but_not_writer(tmp_path):
+    store = EventStore(tmp_path / "source")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    destination = staging / "snapshot.db"
+    with backup._source_copy_lock(store.data_dir):
+        with pytest.raises(BlockingIOError):
+            backup.snapshot_evidence(store.data_dir, destination)
+        assert store.commit_start("fixture", {
+            "connector_id": 1, "id_tag": "fixture", "meter_start": 0,
+            "timestamp": "2026-12-16T00:00:00Z",
+        }) > 0
+    assert list(staging.iterdir()) == []
+    assert backup.snapshot_evidence(store.data_dir, destination)["open_or_uncertain_transactions"] == 1
+
+
+def test_capacity_drop_interrupts_pinned_source_scan(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.executemany(
+            "INSERT INTO transactions (transaction_id, charger_id, state, last_activity_at) "
+            "VALUES (?, 'fixture', 'stopped', '2026-12-16T00:00:00Z')",
+            [(i,) for i in range(1, 5001)],
+        )
+        db.execute("UPDATE transaction_allocator SET last_id = 5000 WHERE singleton = 1")
+    staging = tmp_path / "staging"
+    staging.mkdir(mode=0o700)
+    dropped = False
+    interrupted = False
+    original = sqlite3.connect
+
+    class CapacityDroppingScan(sqlite3.Connection):
+        def execute(self, sql, *args, **kwargs):
+            nonlocal dropped, interrupted
+            if "SELECT count(*) FROM transactions" in sql:
+                dropped = True
+                try:
+                    return super().execute(sql, *args, **kwargs)
+                except sqlite3.OperationalError as exc:
+                    assert "interrupted" in str(exc)
+                    interrupted = True
+                    raise
+            return super().execute(sql, *args, **kwargs)
+
+    def connect(path, *args, **kwargs):
+        if isinstance(path, str) and path.endswith("?mode=ro"):
+            kwargs["factory"] = CapacityDroppingScan
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        _mock_capacity(patch, lambda: backup._LIVE_FREE_BYTES - 1 if dropped else 10**12)
+        patch.setattr(backup.sqlite3, "connect", connect)
+        with pytest.raises(backup.InsufficientSnapshotCapacity, match="storage headroom"):
+            backup.snapshot_evidence(store.data_dir, staging / "snapshot.db")
+    assert dropped and interrupted
+    assert list(staging.iterdir()) == []
+    assert store.commit_start("fixture", {
+        "connector_id": 1, "id_tag": "fixture", "meter_start": 0,
+        "timestamp": "2026-12-16T00:00:00Z",
+    }) > 0

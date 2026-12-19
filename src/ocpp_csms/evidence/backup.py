@@ -12,8 +12,16 @@ verification and publication. SQLite VM work and systemctl are interruptible;
 filesystem syscalls cannot be preempted here. Check at phase boundaries and
 never report successful completion after expiry. If the database was already
 published, finish durability handling and require reconciliation instead.
+
+Capacity is admitted from filesystem-available blocks and inodes, not total
+free blocks. Reserve live WAL headroom even on a separate staging filesystem;
+budget a full pinned database and a full rollback-journal allowance before
+copying. Recheck at each backup batch and before publication. This is a
+conservative local admission guard, not a filesystem quota or reservation
+against unrelated writers, nor a bound on arbitrary future WAL growth.
 """
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 import ctypes
 import errno
 import hashlib
@@ -83,6 +91,162 @@ class _Deadline:
             raise SnapshotPublicationUncertain(proof) from exc
 
 
+# Conservative owner-local policy, not a configuration supplied by a caller.
+# A full DB-sized journal allowance covers the private SQLite destination's
+# transaction; the extra margin covers metadata, sidecars and receipts.
+_LIVE_FREE_BYTES = 128 * 1024 * 1024
+_STAGE_MARGIN_BYTES = 16 * 1024 * 1024
+_LIVE_FREE_INODES = 32
+_STAGE_FREE_INODES = 8
+
+
+class InsufficientSnapshotCapacity(OSError):
+    """Capture deferred to preserve operational storage headroom."""
+
+    def __init__(self, reason):
+        super().__init__(errno.ENOSPC, reason)
+
+
+@dataclass(frozen=True)
+class _VolumeCapacity:
+    device: int
+    fsid: int | None
+    available_bytes: int
+    available_inodes: int | None
+
+
+def _volume_capacity(path):
+    info = path.stat()
+    volume = os.statvfs(path)
+    # f_bavail and f_favail exclude blocks/inodes unavailable to this owner.
+    # Some dynamically allocated filesystems report no fixed inode limit.
+    if (volume.f_frsize <= 0 or not 0 <= volume.f_bavail <= volume.f_blocks
+            or volume.f_files < 0
+            or (volume.f_files and not 0 <= volume.f_favail <= volume.f_files)):
+        raise InsufficientSnapshotCapacity("unverifiable filesystem capacity")
+    return _VolumeCapacity(info.st_dev, getattr(volume, "f_fsid", None),
+                           volume.f_bavail * volume.f_frsize,
+                           volume.f_favail if volume.f_files else None)
+
+
+def _require_capacity(volume, minimum_bytes, minimum_inodes, reason):
+    if (volume.available_bytes < minimum_bytes
+            or (volume.available_inodes is not None
+                and volume.available_inodes < minimum_inodes)):
+        raise InsufficientSnapshotCapacity(reason)
+
+
+@contextmanager
+def _source_copy_lock(data_dir):
+    """Serialize native copies of this source without touching SQLite locks."""
+    fd = os.open(data_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+class _StorageGuard:
+    """One resource's live/staging space checks throughout the capture."""
+
+    def __init__(self, source, staging_parent, deadline):
+        self.source = source
+        self.staging_parent = staging_parent
+        self.source_device = source.lstat().st_dev
+        self.staging_device = staging_parent.lstat().st_dev
+        self.deadline = deadline
+
+    def _wal_reserve(self):
+        # WAL bytes already allocated are not available free space. Require
+        # additional room at least as large as the observed WAL or the floor.
+        try:
+            wal = Path(str(self.source) + "-wal").lstat()
+        except FileNotFoundError:
+            return _LIVE_FREE_BYTES
+        if not stat.S_ISREG(wal.st_mode) or wal.st_dev != self.source_device:
+            raise InsufficientSnapshotCapacity("unverifiable live WAL capacity")
+        return max(_LIVE_FREE_BYTES, wal.st_size)
+
+    def _check(self, required_staging_bytes):
+        self.deadline.check()
+        live = _volume_capacity(self.source.parent)
+        staging = _volume_capacity(self.staging_parent)
+        if live.device != self.source_device or staging.device != self.staging_device:
+            raise InsufficientSnapshotCapacity("capture filesystem identity changed")
+        live_bytes = self._wal_reserve()
+        # st_dev identifies ordinary shared mounts; f_fsid also catches
+        # aliases/subvolumes that expose the same filesystem capacity.
+        shared = (live.device == staging.device
+                  or (live.fsid not in (None, 0) and live.fsid == staging.fsid))
+        if shared:
+            minimum = live_bytes + required_staging_bytes
+            inodes = _LIVE_FREE_INODES + _STAGE_FREE_INODES
+            reason = "insufficient shared live and staging storage headroom"
+            _require_capacity(live, minimum, inodes, reason)
+            _require_capacity(staging, minimum, inodes, reason)
+        else:
+            _require_capacity(live, live_bytes, _LIVE_FREE_INODES,
+                              "insufficient live storage headroom")
+            _require_capacity(staging, required_staging_bytes, _STAGE_FREE_INODES,
+                              "insufficient snapshot staging capacity")
+        self.deadline.check()
+
+    def copying(self, snapshot_bytes, stage=None):
+        # Include a full destination and a full journal allowance. Credit
+        # only actual allocated blocks of private files on the staging FS,
+        # never logical file sizes (which could be sparse/unallocated).
+        allocated = 0
+        if stage is not None:
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                try:
+                    info = Path(str(stage) + suffix).lstat()
+                except FileNotFoundError:
+                    continue
+                if (not stat.S_ISREG(info.st_mode) or info.st_dev != self.staging_device
+                        or info.st_blocks < 0):
+                    raise InsufficientSnapshotCapacity("unverifiable staging allocation")
+                allocated += info.st_blocks * 512
+        remaining = max(0, 2 * snapshot_bytes - allocated)
+        self._check(remaining + _STAGE_MARGIN_BYTES)
+
+    @contextmanager
+    def source_scan(self, db, snapshot_bytes):
+        # A long source query also pins WAL pages. Poll capacity through the
+        # SQLite VM handler (at most every 100 ms) without losing the shared
+        # deadline or swallowing an owner-capacity failure as "interrupted".
+        failure = None
+        next_check = 0.0
+
+        def progress():
+            nonlocal failure, next_check
+            if self.deadline.sqlite_progress():
+                return 1
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + 0.1
+                try:
+                    self.copying(snapshot_bytes)
+                except OSError as exc:
+                    failure = exc
+                    return 1
+            return 0
+
+        db.set_progress_handler(progress, 1000)
+        try:
+            yield
+        except sqlite3.OperationalError as exc:
+            if failure is not None:
+                raise failure from exc
+            raise
+        finally:
+            db.set_progress_handler(self.deadline.sqlite_progress, 1000)
+
+    def publication(self):
+        # No additional full database copy is made by rename publication.
+        self._check(_STAGE_MARGIN_BYTES)
+
+
 def _sync_directory(path):
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -146,15 +310,18 @@ def discard_orphan_capture(destination):
         return True
 
 
-def _publish(stage, destination, proof, *, deadline):
+def _publish(stage, destination, proof, *, deadline, capacity_check=None):
     deadline.check()
     with _publication_lock(destination):
-        _publish_locked(stage, destination, proof, deadline=deadline)
+        _publish_locked(stage, destination, proof, deadline=deadline,
+                        capacity_check=capacity_check)
     deadline.confirm_publication(proof)
 
 
-def _publish_locked(stage, destination, proof, *, deadline):
+def _publish_locked(stage, destination, proof, *, deadline, capacity_check):
     deadline.check()
+    if capacity_check is not None:
+        capacity_check()
     # Never replace an existing destination, including during recovery.
     if os.path.lexists(destination):
         raise FileExistsError("snapshot destination already exists")
@@ -177,6 +344,9 @@ def _publish_locked(stage, destination, proof, *, deadline):
         # if time expires. An orphan intent alone never proves publication.
         _sync_directory(destination.parent)
         _sync_directory(pending.parent)
+    deadline.check()
+    if capacity_check is not None:
+        capacity_check()
     deadline.check()
     _rename_noreplace(stage, destination)
     try:
@@ -304,32 +474,57 @@ def _snapshot_evidence(data_dir, destination, *, deadline):
     if os.path.lexists(destination) or os.path.lexists(_receipt_path(destination)) or any(os.path.lexists(str(destination)+s)
             for s in ("-wal","-shm","-journal")):
         raise FileExistsError("snapshot destination already exists")
-    deadline.check()
+    guard = _StorageGuard(source, destination.parent, deadline)
+    # Cheap lower-bound preflight before creating a staging directory; the
+    # authoritative DB allocation includes uncheckpointed WAL pages below.
+    guard.copying(info.st_size)
     with tempfile.TemporaryDirectory(dir=destination.parent,prefix=".csms-backup-") as tmp:
         stage = Path(tmp)/"evidence.sqlite3"
-        fd = os.open(stage,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-        os.close(fd)
-        with deadline.connection(source.as_uri()+"?mode=ro", uri=True) as src:
-            src.execute("PRAGMA query_only=ON")
-            if src.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
-                raise ValueError("WAL required for non-disruptive capture")
-            src.execute("BEGIN")
-            if src.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
-                raise ValueError("unsupported evidence schema")
-            # Read transaction fixes the snapshot. No BEGIN IMMEDIATE or
-            # checkpoint on source; concurrent safety messages can commit.
-            count = src.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
-            with deadline.connection(stage) as out:
-                src.backup(out, pages=64, progress=deadline.check, sleep=0.01)
-                src.rollback()
-                deadline.check()
-                out.execute("PRAGMA journal_mode=DELETE")
-                if out.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                    raise ValueError("snapshot integrity failure")
-                if out.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
-                    raise ValueError("snapshot schema mismatch")
-                if out.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0] != count:
-                    raise ValueError("snapshot transaction boundary mismatch")
+        with _source_copy_lock(data_dir):
+            guard.copying(info.st_size)
+            with deadline.connection(source.as_uri()+"?mode=ro", uri=True) as src:
+                src.execute("PRAGMA query_only=ON")
+                if src.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                    raise ValueError("WAL required for non-disruptive capture")
+                src.execute("BEGIN")
+                if src.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+                    raise ValueError("unsupported evidence schema")
+                # The pinned logical page count includes committed WAL pages
+                # not yet checkpointed into the main file.
+                page_count = src.execute("PRAGMA page_count").fetchone()[0]
+                page_size = src.execute("PRAGMA page_size").fetchone()[0]
+                if (page_count <= 0 or not 512 <= page_size <= 65536
+                        or page_size & (page_size - 1)):
+                    raise InsufficientSnapshotCapacity("unverifiable snapshot page geometry")
+                snapshot_bytes = page_count * page_size
+                guard.copying(snapshot_bytes)
+                # No BEGIN IMMEDIATE or checkpoint on source; concurrent
+                # safety messages can commit while the copy lock is held.
+                with guard.source_scan(src, snapshot_bytes):
+                    count = src.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
+                guard.copying(snapshot_bytes)
+                fd = os.open(stage,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+                os.close(fd)
+
+                def copy_progress(_status, _remaining, total):
+                    deadline.check()
+                    if total > page_count:
+                        raise InsufficientSnapshotCapacity("snapshot grew beyond admitted page budget")
+                    guard.copying(snapshot_bytes, stage)
+
+                with deadline.connection(stage) as out:
+                    guard.copying(snapshot_bytes, stage)
+                    src.backup(out, pages=64, progress=copy_progress, sleep=0.01)
+                    src.rollback()
+                    deadline.check()
+                    guard.copying(snapshot_bytes, stage)
+                    out.execute("PRAGMA journal_mode=DELETE")
+                    if out.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                        raise ValueError("snapshot integrity failure")
+                    if out.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+                        raise ValueError("snapshot schema mismatch")
+                    if out.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0] != count:
+                        raise ValueError("snapshot transaction boundary mismatch")
         current = source.lstat()
         if (current.st_dev,current.st_ino) != (info.st_dev,info.st_ino):
             raise ValueError("source identity changed")
@@ -347,7 +542,8 @@ def _snapshot_evidence(data_dir, destination, *, deadline):
                  "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
                  "single_database_consistent":True,"writer_admission_frozen":False,
                  "active_schema_handoff_verified":False,"backup_admitted":False}
-        _publish(stage, destination, proof, deadline=deadline)
+        _publish(stage, destination, proof, deadline=deadline,
+                 capacity_check=guard.publication)
     deadline.confirm_publication(proof)
     return proof
 
@@ -403,7 +599,9 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
                 raise ValueError("active schema changed during snapshot")
             if any(os.path.lexists(str(destination)+s) for s in ("-wal","-shm","-journal")):
                 raise ValueError("unsafe snapshot destination sidecar")
-            _publish(stage, destination, proof, deadline=deadline)
+            guard = _StorageGuard(Path(before) / DATABASE_FILENAME, destination.parent, deadline)
+            _publish(stage, destination, proof, deadline=deadline,
+                     capacity_check=guard.publication)
         deadline.confirm_publication(proof)
         return {**proof,"canonical_deploy_lock_held_during_capture":True,
                 "active_schema_rechecked":True,"active_schema_handoff_verified":False,
