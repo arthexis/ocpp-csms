@@ -247,3 +247,38 @@ def test_explicit_digest_cannot_bypass_capture_receipt(tmp_path):
     assert backup.reconcile_snapshot(destination, expected_sha256=expected)["sha256"] == expected
     with pytest.raises(FileNotFoundError):
         backup.reconcile_snapshot(destination)
+
+
+def test_partial_receipt_serialization_never_publishes(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+
+    def fail(value, stream):
+        stream.write('{"version":')
+        raise OSError("injected serialization failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup.json, "dump", fail)
+        with pytest.raises(OSError, match="serialization failure"):
+            backup.snapshot_evidence(store.data_dir, destination)
+    assert list(stage.iterdir()) == []
+    proof = backup.snapshot_evidence(store.data_dir, destination)
+    assert backup.reconcile_snapshot(destination)["sha256"] == proof["sha256"]
+
+
+def test_receipt_publication_preserves_existing_intent(tmp_path):
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    candidate = stage / "candidate.db"
+    candidate.write_bytes(b"candidate")
+    destination = stage / "snapshot.db"
+    receipt = backup._receipt_path(destination)
+    receipt.write_bytes(b"existing intent")
+    receipt.chmod(0o600)
+    with pytest.raises(FileExistsError):
+        backup._publish(candidate, destination, {"sha256": "0" * 64, "bytes": 9})
+    assert receipt.read_bytes() == b"existing intent"
+    assert candidate.exists()
+    assert not destination.exists()
