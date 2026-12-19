@@ -8,6 +8,8 @@ This is single-resource consistency, not a coupled-store or node-wide backup
 admission proof.
 """
 from contextlib import closing
+import ctypes
+import errno
 import hashlib
 import json
 import fcntl
@@ -44,6 +46,20 @@ def _receipt_path(destination):
     return destination.with_name(destination.name + ".capture.json")
 
 
+def _rename_noreplace(stage, destination):
+    """Linux atomic publication; fail closed if unsupported by libc or filesystem."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = getattr(libc, "renameat2", None)
+    if rename is None:
+        raise OSError(errno.ENOSYS, "renameat2 unavailable")
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
+                       ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(stage), -100, os.fsencode(destination), 1):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
 def _publish(stage, destination, proof):
     # Never replace an existing destination, including during recovery.
     if os.path.lexists(destination):
@@ -57,10 +73,10 @@ def _publish(stage, destination, proof):
         stream.flush()
         os.fsync(stream.fileno())
     _sync_directory(destination.parent)
-    os.link(stage, destination, follow_symlinks=False)
-    stage.unlink()
+    _rename_noreplace(stage, destination)
     try:
         _sync_directory(destination.parent)
+        _sync_directory(stage.parent)
     except OSError as exc:
         raise SnapshotPublicationUncertain(proof) from exc
 
