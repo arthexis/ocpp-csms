@@ -108,13 +108,19 @@ def _publish_locked(stage, destination, proof):
         raise FileExistsError("snapshot destination already exists")
     receipt = _receipt_path(destination)
     # Persist intent before publication; an orphan intent alone never proves capture.
-    fd = os.open(receipt, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as stream:
-        json.dump({"version": 1, "sha256": proof["sha256"],
-                   "bytes": proof["bytes"]}, stream)
-        stream.flush()
-        os.fsync(stream.fileno())
-    _sync_directory(destination.parent)
+    # Stage the receipt inside the existing private capture directory.
+    # A crash during serialization cannot expose a partial final receipt.
+    with tempfile.TemporaryDirectory(dir=stage.parent, prefix=".receipt-") as tmp:
+        pending = Path(tmp) / "capture.json"
+        fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump({"version": 1, "sha256": proof["sha256"],
+                       "bytes": proof["bytes"]}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _rename_noreplace(pending, receipt)
+        _sync_directory(destination.parent)
+        _sync_directory(pending.parent)
     _rename_noreplace(stage, destination)
     try:
         _sync_directory(destination.parent)
