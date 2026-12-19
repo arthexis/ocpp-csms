@@ -237,7 +237,7 @@ def test_explicit_digest_cannot_bypass_capture_receipt(tmp_path):
     expected = proof["sha256"]
     receipt = backup._receipt_path(destination)
     assert backup.reconcile_snapshot(destination, expected_sha256=expected)["sha256"] == expected
-    receipt.write_text('{"version":1,"sha256":"' + "0" * 64 + '","bytes":0}')
+    receipt.write_text(backup.json.dumps({"version": 1, "sha256": "0" * 64, "bytes": proof["bytes"]}))
     with pytest.raises(ValueError, match="conflicting capture evidence"):
         backup.reconcile_snapshot(destination, expected_sha256=expected)
     receipt.write_text("{}")
@@ -282,3 +282,22 @@ def test_receipt_publication_preserves_existing_intent(tmp_path):
     assert receipt.read_bytes() == b"existing intent"
     assert candidate.exists()
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("size", [None, True, 0, -1, "4096", 1.5, 1])
+def test_reconciliation_rejects_invalid_or_mismatched_receipt_size(tmp_path, size):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    proof = backup.snapshot_evidence(store.data_dir, destination)
+    receipt = backup._receipt_path(destination)
+    recorded = {"version": 1, "sha256": proof["sha256"]}
+    if size is not None:
+        recorded["bytes"] = size
+    receipt.write_text(backup.json.dumps(recorded))
+    with pytest.raises(ValueError, match="byte count"):
+        backup.reconcile_snapshot(destination, expected_sha256=proof["sha256"])
+    recorded["bytes"] = proof["bytes"]
+    receipt.write_text(backup.json.dumps(recorded))
+    assert backup.reconcile_snapshot(destination)["bytes"] == destination.stat().st_size
