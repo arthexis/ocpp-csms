@@ -22,6 +22,91 @@ from ocpp_csms.active_storage import active_storage
 from ocpp_csms.schema import CURRENT_SCHEMA_VERSION, DATABASE_FILENAME
 
 
+
+class SnapshotPublicationUncertain(OSError):
+    """Publication linked successfully but durability could not be confirmed."""
+
+    def __init__(self, proof):
+        super().__init__("snapshot publication durability uncertain")
+        self.proof = dict(proof)
+
+
+def _sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _publish(stage, destination, proof):
+    # Never replace an existing destination, including during recovery.
+    os.link(stage, destination, follow_symlinks=False)
+    try:
+        _sync_directory(destination.parent)
+    except OSError as exc:
+        raise SnapshotPublicationUncertain(proof) from exc
+
+
+def reconcile_snapshot(destination, *, expected_sha256, timeout=10):
+    """Verify a previously published artifact against trusted capture evidence.
+
+    This does not recreate active-schema provenance or authorize backup.
+    A caller without a trusted digest must defer rather than adopt a file.
+    """
+    if type(timeout) not in (int, float) or not 0 < timeout <= 30:
+        raise ValueError("invalid snapshot timeout")
+    if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in expected_sha256)):
+        raise ValueError("trusted SHA-256 required")
+    destination = Path(destination)
+    parent = destination.parent.lstat()
+    if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+        raise ValueError("private staging required")
+    def check_sidecars():
+        if any(os.path.lexists(str(destination) + suffix)
+               for suffix in ("-wal", "-shm", "-journal")):
+            raise ValueError("unsafe snapshot destination sidecar")
+    check_sidecars()
+    deadline = time.monotonic() + timeout
+    fd = os.open(destination, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError("unsafe published snapshot")
+        digest = hashlib.sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("reconciliation deadline exceeded")
+            digest.update(block)
+        if digest.hexdigest() != expected_sha256:
+            raise ValueError("snapshot digest mismatch")
+        # Use the pinned inode and never create SQLite sidecars.
+        uri = f"file:/proc/self/fd/{stream.fileno()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.1)) as db:
+            db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("snapshot integrity failure")
+            if db.execute("PRAGMA user_version").fetchone()[0] != CURRENT_SCHEMA_VERSION:
+                raise ValueError("snapshot schema mismatch")
+            count = db.execute("SELECT count(*) FROM transactions WHERE state IS NULL OR state != 'stopped'").fetchone()[0]
+        current = destination.lstat()
+        if (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
+                info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+            raise ValueError("published snapshot changed")
+        check_sidecars()
+        os.fsync(stream.fileno())
+        _sync_directory(destination.parent)
+    return {"status": "csms-evidence-snapshot-reconciled",
+            "schema_version": CURRENT_SCHEMA_VERSION, "sha256": expected_sha256,
+            "bytes": info.st_size, "open_or_uncertain_transactions": count,
+            "single_database_consistent": True, "writer_admission_frozen": False,
+            "active_schema_handoff_verified": False,
+            "canonical_schema_handoff_verified": False, "backup_admitted": False}
+
+
 def snapshot_evidence(data_dir, destination, *, timeout=10):
     if type(timeout) not in (int, float) or not 0 < timeout <= 30:
         raise ValueError("invalid snapshot timeout")
@@ -83,17 +168,12 @@ def snapshot_evidence(data_dir, destination, *, timeout=10):
                 size += len(block)
             os.fsync(stream.fileno())
         progress()
-        os.link(stage,destination,follow_symlinks=False)
-        stage.unlink()
-        fd = os.open(destination.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    return {"status":"csms-evidence-snapshot","schema_version":CURRENT_SCHEMA_VERSION,
-            "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
-            "single_database_consistent":True,"writer_admission_frozen":False,
-            "active_schema_handoff_verified":False,"backup_admitted":False}
+        proof = {"status":"csms-evidence-snapshot","schema_version":CURRENT_SCHEMA_VERSION,
+                 "sha256":digest.hexdigest(),"bytes":size,"open_or_uncertain_transactions":count,
+                 "single_database_consistent":True,"writer_admission_frozen":False,
+                 "active_schema_handoff_verified":False,"backup_admitted":False}
+        _publish(stage, destination, proof)
+    return proof
 
 
 def _owner_deploy_lock():
@@ -141,13 +221,7 @@ def snapshot_active_evidence(storage_root, destination, *, timeout=10):
                 raise ValueError("active schema changed during snapshot")
             if any(os.path.lexists(str(destination)+s) for s in ("-wal","-shm","-journal")):
                 raise ValueError("unsafe snapshot destination sidecar")
-            os.link(stage,destination,follow_symlinks=False)
-            stage.unlink()
-            parentfd = os.open(destination.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-            try:
-                os.fsync(parentfd)
-            finally:
-                os.close(parentfd)
+            _publish(stage, destination, proof)
         return {**proof,"canonical_deploy_lock_held_during_capture":True,
                 "active_schema_rechecked":True,"active_schema_handoff_verified":False,
                 "canonical_schema_handoff_verified":True,
