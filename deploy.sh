@@ -14,19 +14,15 @@ umask 022
 
 # Serialize all canonical owner deployments and retention operations.
 # Keep the descriptor open while Ansible (or prune) runs; do not unlink the lock.
-state_dir="$HOME/.local/state/ocpp-csms"
-if [ -L "$HOME/.local/state" ] || [ -L "$state_dir" ]; then
-  echo "Unsafe deployment state directory" >&2; exit 2
-fi
-(umask 077; mkdir -p "$state_dir")
-if [ -L "$state_dir/deploy.lock" ]; then
-  echo "Unsafe deployment lock" >&2; exit 2
-fi
-(umask 077; : >> "$state_dir/deploy.lock")
-exec 9<>"$state_dir/deploy.lock"
+# Resolve the very same effective-account lock as the Python backup and prune
+# paths. HOME may describe a caller's environment, not the lock authority.
+lock_helper="$ROOT/src/ocpp_csms/owner_lock.py"
+lock_path=$( (umask 077; python3 -I "$lock_helper" prepare) ) || exit 2
+exec 9<>"$lock_path"
 if ! flock -n 9; then
   echo "Another ocpp-csms deployment/prune holds the owner lock" >&2; exit 3
 fi
+python3 -I "$lock_helper" verify || exit 2
 
 
 # Read-only owner release inventory. Must not invoke Ansible, refresh APT or restart CSMS.

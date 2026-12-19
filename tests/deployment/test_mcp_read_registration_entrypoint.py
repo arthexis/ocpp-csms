@@ -1,7 +1,6 @@
 """Exercise the real shell entry point without invoking Ansible or a writer."""
 
 import json
-import os
 from pathlib import Path
 import subprocess
 
@@ -14,27 +13,19 @@ DIGEST = "2" * 64
 
 
 @pytest.fixture
-def run_deploy(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    binaries = tmp_path / "bin"
-    binaries.mkdir()
-    fake_id = binaries / "id"
-    fake_id.write_text("#!/bin/sh\nprintf '%s\\n' 1000\n")
-    fake_id.chmod(0o755)
-    fake_ansible = binaries / "ansible-playbook"
+def run_deploy(owner_lock_env):
+    fake_ansible = owner_lock_env.binaries / "ansible-playbook"
     fake_ansible.write_text(
         "#!/bin/sh\n"
-        'if flock -n "$HOME/.local/state/ocpp-csms/deploy.lock" true; then exit 88; fi\n'
+        'if flock -n "$TEST_OWNER_LOCK" true; then exit 88; fi\n'
         "printf '%s\\n' \"$@\"\n"
     )
     fake_ansible.chmod(0o755)
-    env = dict(os.environ, HOME=str(home), PATH=str(binaries) + ":" + os.environ["PATH"])
 
     def invoke(*args):
         return subprocess.run(
-            ["sh", str(DEPLOY), "--mcp-read-only", *args], env=env,
-            capture_output=True, text=True, check=False,
+            ["sh", str(DEPLOY), "--mcp-read-only", *args], env=owner_lock_env.env,
+            capture_output=True, text=True, check=False, timeout=10,
         )
 
     return invoke
