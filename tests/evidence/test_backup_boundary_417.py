@@ -170,7 +170,7 @@ def test_orphan_capture_intent_is_not_a_snapshot(tmp_path):
     stage.mkdir(mode=0o700)
     destination = stage / "snapshot.db"
     receipt = backup._receipt_path(destination)
-    receipt.write_text('{"version":1,"sha256":"' + "0" * 64 + '","bytes":0}')
+    receipt.write_text('{"version":1,"sha256":"' + "0" * 64 + '","bytes":1}')
     receipt.chmod(0o600)
     with pytest.raises(FileNotFoundError):
         backup.reconcile_snapshot(destination)
