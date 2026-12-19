@@ -105,7 +105,9 @@ def test_publication_sync_failure_can_be_reconciled(tmp_path, monkeypatch):
     original = backup._sync_directory
 
     def fail(path):
-        raise OSError("injected directory sync failure")
+        if destination.exists():
+            raise OSError("injected directory sync failure")
+        original(path)
 
     with monkeypatch.context() as patch:
         patch.setattr(backup, "_sync_directory", fail)
@@ -117,13 +119,13 @@ def test_publication_sync_failure_can_be_reconciled(tmp_path, monkeypatch):
         backup.snapshot_evidence(store.data_dir, destination)
     with pytest.raises(ValueError, match="digest mismatch"):
         backup.reconcile_snapshot(destination, expected_sha256="0" * 64)
-    proof = backup.reconcile_snapshot(destination, expected_sha256=expected)
+    proof = backup.reconcile_snapshot(destination)
     assert proof["sha256"] == expected
     assert proof["single_database_consistent"]
     assert not proof["canonical_schema_handoff_verified"]
     assert not proof["backup_admitted"]
     assert backup._sync_directory is original
-    assert list(stage.iterdir()) == [destination]
+    assert set(stage.iterdir()) == {destination, backup._receipt_path(destination)}
 
 
 def test_reconciliation_rejects_sidecars(tmp_path):
@@ -135,3 +137,40 @@ def test_reconciliation_rejects_sidecars(tmp_path):
     (stage / "snapshot.db-wal").touch()
     with pytest.raises(ValueError, match="sidecar"):
         backup.reconcile_snapshot(destination, expected_sha256=proof["sha256"])
+
+
+def test_active_publication_recovery_does_not_invent_handoff(tmp_path, monkeypatch):
+    store = EventStore(tmp_path / "source")
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    lock = tmp_path / "deploy.lock"
+    lock.touch(mode=0o600)
+    destination = stage / "snapshot.db"
+    monkeypatch.setattr(backup, "_owner_deploy_lock", lambda: lock)
+    monkeypatch.setattr(backup, "active_storage", lambda **kwargs: store.data_dir)
+    original = backup._sync_directory
+
+    def fail(path):
+        if path == stage and destination.exists():
+            raise OSError("injected final publication failure")
+        original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backup, "_sync_directory", fail)
+        with pytest.raises(backup.SnapshotPublicationUncertain):
+            backup.snapshot_active_evidence(tmp_path, destination)
+    proof = backup.reconcile_snapshot(destination)
+    assert proof["single_database_consistent"]
+    assert not proof["canonical_schema_handoff_verified"]
+    assert not proof["backup_admitted"]
+
+
+def test_orphan_capture_intent_is_not_a_snapshot(tmp_path):
+    stage = tmp_path / "stage"
+    stage.mkdir(mode=0o700)
+    destination = stage / "snapshot.db"
+    receipt = backup._receipt_path(destination)
+    receipt.write_text('{"version":1,"sha256":"' + "0" * 64 + '","bytes":0}')
+    receipt.chmod(0o600)
+    with pytest.raises(FileNotFoundError):
+        backup.reconcile_snapshot(destination)
