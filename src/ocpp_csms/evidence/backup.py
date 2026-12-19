@@ -127,7 +127,8 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
     """Verify a previously published artifact against trusted capture evidence.
 
     This does not recreate active-schema provenance or authorize backup.
-    Without an explicit digest, use the private durable capture intent.
+    When present, the private durable capture intent must agree with any
+    explicit digest. An explicit digest alone is allowed only without a receipt.
     Missing or invalid evidence fails closed.
     """
     if type(timeout) not in (int, float) or not 0 < timeout <= 30:
@@ -137,8 +138,13 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
     if (not destination.is_absolute() or not stat.S_ISDIR(parent.st_mode)
             or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
         raise ValueError("private staging required")
-    if expected_sha256 is None:
+    receipt = None
+    try:
         fd = os.open(_receipt_path(destination), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        if expected_sha256 is None:
+            raise
+    else:
         with os.fdopen(fd, "r") as stream:
             info = os.fstat(stream.fileno())
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
@@ -147,7 +153,10 @@ def reconcile_snapshot(destination, *, expected_sha256=None, timeout=10):
             receipt = json.load(stream)
         if not isinstance(receipt, dict) or receipt.get("version") != 1:
             raise ValueError("invalid capture receipt")
-        expected_sha256 = receipt.get("sha256")
+        recorded = receipt.get("sha256")
+        if expected_sha256 is not None and expected_sha256 != recorded:
+            raise ValueError("snapshot digest mismatch: conflicting capture evidence")
+        expected_sha256 = recorded
     if (not isinstance(expected_sha256, str) or len(expected_sha256) != 64
             or any(c not in "0123456789abcdef" for c in expected_sha256)):
         raise ValueError("trusted SHA-256 required")
