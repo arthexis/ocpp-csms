@@ -1,6 +1,6 @@
 ---
-# The live unit task notifies daemon reload only after the final safety and
-# schema gates have passed. Service start/restart remains explicit in cutover.
+# Used for restoring the previous unit during pre-writer recovery.
+# Forward activation publishes and reloads the prepared unit together.
 - name: Reload systemd daemon
   become: true
   ansible.builtin.systemd_service:

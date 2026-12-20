@@ -39,9 +39,9 @@ import sys
 root, kind, action = Path(sys.argv[1]),sys.argv[2],sys.argv[3]
 file = root / "ansible/roles/ocpp_csms/tasks/cutover.yml"
 s = file.read_text()
-needle = ("    - name: Verify OCPP CSMS storage access as systemd service user\n"
+needle = ("    - name: Mark candidate writer as potentially started before service start\n"
           if kind == "prewriter"
-          else "    - name: Wait for OCPP CSMS listener\n")
+          else "    - name: Verify candidate OCPP CSMS listener and application status\n")
 assert s.count(needle) == 1
 sentinel = "CI_PRE_WRITER_FAILURE" if kind == "prewriter" else "CI_POST_WRITER_FAILURE"
 injection = ("    - name: Inject failure at candidate activation boundary\n"
@@ -111,6 +111,7 @@ if [[ "$action" == reuse ]]; then
     exit 1
   }
   test "$(sha256sum "$manifest")" = "$before_manifest"
+  sudo test ! -e /etc/systemd/system/ocpp-csms.service.pending
   echo "PASS: pre-writer failure restores old unit, release, SQLite, provider manifest and health"
 fi
 
@@ -131,4 +132,5 @@ sudo systemctl show ocpp-csms.service -p ExecStart --value | grep -F "$candidate
 test "$(stat -c '%d:%i' "$db")" = "$db_id"
 sudo systemctl is-active --quiet ocpp-csms.service
 test ! -e /etc/gway-mcp-providers/ocpp.json
+sudo test ! -e /etc/systemd/system/ocpp-csms.service.pending
 echo "PASS ($action): candidate may have written; automatic rollback to old unit is prohibited"

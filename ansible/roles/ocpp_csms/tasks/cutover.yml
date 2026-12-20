@@ -66,6 +66,83 @@
     - ocpp_csms_activation_required | bool
     - not (ocpp_csms_live_service_state.stat.exists | default(false))
 
+# Fail before provider withdrawal or Discover quiescence. The selected paths
+# and their inode identities are checked again under the final writer lock.
+- name: Verify prepared storage handoff contract before interruption
+  ansible.builtin.assert:
+    that:
+      - ocpp_csms_storage_selection.action in ['create', 'reuse']
+      - ocpp_csms_service_data_dir == ocpp_csms_storage_selection.target
+      - ocpp_csms_live_storage_info.active is none or
+        ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target or
+        ocpp_csms_storage_selection.action == 'reuse'
+    fail_msg: Storage handoff has an invalid active/candidate selection.
+  when: ocpp_csms_activation_required | bool
+
+- name: Preflight selected storage as systemd service user
+  become: true
+  become_user: "{{ ocpp_csms_service_user }}"
+  ansible.builtin.command:
+    argv:
+      - "{{ ocpp_csms_release_venv }}/bin/python"
+      - -m
+      - ocpp_csms.install_cutover
+      - storage-preflight
+      - --data-dir
+      - "{{ ocpp_csms_service_data_dir }}"
+      - --database
+      - "{{ ocpp_csms_database_path }}"
+      - --archives
+      - "{{ ocpp_csms_transactions_dir }}"
+  register: ocpp_csms_preflight_storage
+  changed_when: false
+  when: ocpp_csms_activation_required | bool
+
+# Exercise the full candidate CLI, including historical charger diagnostics,
+# while the old writer can still serve chargers. A new schema need not have a
+# running server yet; candidate-ready below checks actual runtime health.
+- name: Verify candidate OCPP CSMS diagnostic CLI before interruption
+  become: true
+  become_user: "{{ ocpp_csms_service_user }}"
+  ansible.builtin.command:
+    argv:
+      - "{{ ocpp_csms_release_command }}"
+      - --data-dir
+      - "{{ ocpp_csms_service_data_dir }}"
+      - status
+  changed_when: false
+  when: ocpp_csms_activation_required | bool
+
+# Not a loadable systemd unit name. Copy and normalize permissions while
+# the old service remains active; a same-directory rename is all that is
+# needed inside the interruption. A failed atomic copy cannot alter the live unit.
+- name: Decide whether the candidate unit needs publication
+  ansible.builtin.set_fact:
+    ocpp_csms_unit_publish_required: >-
+      {{
+        (not (ocpp_csms_live_service_state.stat.exists | default(false)))
+        or ((ocpp_csms_live_service_state.stat.checksum | default('')) !=
+            (ocpp_csms_candidate_service_state.stat.checksum | default('candidate-missing')))
+        or (ocpp_csms_live_service_state.stat.mode | default('') != '0644')
+        or (ocpp_csms_live_service_state.stat.uid | default(-1) != 0)
+        or (ocpp_csms_live_service_state.stat.gid | default(-1) != 0)
+      }}
+  when: ocpp_csms_activation_required | bool
+
+- name: Stage root-owned systemd unit for atomic handoff
+  become: true
+  ansible.builtin.copy:
+    src: "{{ ocpp_csms_candidate_service_path }}"
+    dest: "{{ ocpp_csms_service_path }}.pending"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0644"
+    unsafe_writes: false
+  when:
+    - ocpp_csms_activation_required | bool
+    - ocpp_csms_unit_publish_required | bool
+
 - name: Activate and verify OCPP CSMS handoff
   when: ocpp_csms_activation_required | bool
   block:
@@ -136,77 +213,41 @@
         state: stopped
       when: ocpp_csms_live_service_state.stat.exists | default(false)
 
-    # The storage plan and candidate were verified before downtime. Recheck
-    # their relationship while stopped, before any schema handoff operation.
-    - name: Verify prepared storage handoff contract after service stop
-      ansible.builtin.assert:
-        that:
-          - ocpp_csms_storage_selection.action in ['create', 'reuse']
-          - ocpp_csms_live_storage_info.active is none or
-            ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target or
-            ocpp_csms_storage_selection.action == 'reuse'
-        fail_msg: Storage handoff has an invalid active/candidate selection.
-
-    # Verify the already prepared candidate while all writers are stopped.
-    # No historical database is upgraded or relocated during a handoff.
-    - name: Verify selected storage before service activation
-      ansible.builtin.command:
-        argv:
-          - "{{ ocpp_csms_release_venv }}/bin/python"
-          - -m
-          - ocpp_csms.install_cutover
-          - schema-verify
-          - --data-dir
-          - "{{ ocpp_csms_storage_selection.target }}"
-      changed_when: false
-
-    - name: Install live OCPP CSMS systemd unit
-      become: true
-      ansible.builtin.copy:
-        src: "{{ ocpp_csms_candidate_service_path }}"
-        dest: "{{ ocpp_csms_service_path }}"
-        remote_src: true
-        mode: "0644"
-      notify: Reload systemd daemon
-
-    - name: Apply pending systemd daemon reload
-      ansible.builtin.meta: flush_handlers
-
-    # The post-stop schema verification checks SQLite WAL and integrity.
-    # The following service-identity gate already checks that the same
-    # database is a writable regular file, that both storage directories
-    # exist and are accessible, and that BEGIN IMMEDIATE succeeds. Keep
-    # the authoritative gate, not duplicate Ansible stat probes while
-    # chargers are offline.
-    - name: Verify OCPP CSMS storage access as systemd service user
+    # This is the only final SQLite gate; it runs under the candidate's actual
+    # identity, checks full integrity on the stopped database and obtains a
+    # writer lock without committing anything.
+    - name: Verify selected storage as systemd service user
       become: true
       become_user: "{{ ocpp_csms_service_user }}"
       ansible.builtin.command:
         argv:
           - "{{ ocpp_csms_release_venv }}/bin/python"
-          - -c
-          - |
-            import os
-            import sqlite3
-            import sys
-            from pathlib import Path
-
-            data_dir, database, archives = map(Path, sys.argv[1:])
-            for directory in (data_dir, archives):
-                if directory.is_symlink() or not directory.is_dir() or not os.access(directory, os.R_OK | os.W_OK | os.X_OK):
-                    raise SystemExit(f"CSMS service cannot access directory: {directory}")
-            if database.is_symlink() or not database.is_file() or not os.access(database, os.R_OK | os.W_OK):
-                raise SystemExit(f"CSMS service cannot access database: {database}")
-            connection = sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True, timeout=1)
-            try:
-                connection.execute("BEGIN IMMEDIATE")
-                connection.rollback()
-            finally:
-                connection.close()
+          - -m
+          - ocpp_csms.install_cutover
+          - storage-handoff-verify
+          - --data-dir
           - "{{ ocpp_csms_service_data_dir }}"
+          - --database
           - "{{ ocpp_csms_database_path }}"
+          - --archives
           - "{{ ocpp_csms_transactions_dir }}"
+          - --expected-identity
+          - "{{ ocpp_csms_preflight_storage.stdout }}"
       changed_when: false
+
+    # The pending file is already root-owned on the destination filesystem.
+    # Publish atomically only after stop; Restart=always forbids live unit
+    # publication or daemon reload while the old writer is running.
+    # Combine the rename and reload in one privileged Ansible round trip.
+    # A failure of either still reaches the pre-writer rescue.
+    - name: Install and reload live OCPP CSMS systemd unit
+      become: true
+      ansible.builtin.shell: >-
+        mv -T -- {{ (ocpp_csms_service_path ~ '.pending') | quote }}
+        {{ ocpp_csms_service_path | quote }} &&
+        systemctl daemon-reload
+      changed_when: true
+      when: ocpp_csms_unit_publish_required | bool
 
     # A candidate can commit OCPP evidence even with newly prepared storage.
     # This guard is deliberately set before invoking the writer service.
@@ -221,20 +262,25 @@
         enabled: true
         state: started
 
-    - name: Wait for OCPP CSMS listener
-      ansible.builtin.wait_for:
-        host: "{{ ocpp_csms_verify_host }}"
-        port: "{{ ocpp_csms_port }}"
-        timeout: "{{ ocpp_csms_listener_timeout }}"
-        state: started
-
-    - name: Verify candidate OCPP CSMS application status
+    - name: Verify candidate OCPP CSMS listener and application status
+      become: true
+      become_user: "{{ ocpp_csms_service_user }}"
       ansible.builtin.command:
         argv:
-          - "{{ ocpp_csms_release_command }}"
+          - "{{ ocpp_csms_release_venv }}/bin/python"
+          - -m
+          - ocpp_csms.install_cutover
+          - candidate-ready
+          - --host
+          - "{{ ocpp_csms_verify_host }}"
+          - --port
+          - "{{ ocpp_csms_port }}"
           - --data-dir
           - "{{ ocpp_csms_service_data_dir }}"
-          - status
+          - --listener-timeout
+          - "{{ ocpp_csms_listener_timeout }}"
+          - --status-timeout
+          - "{{ ocpp_csms_status_timeout }}"
       changed_when: false
 
     - name: End critical handoff timer after health verification
@@ -368,6 +414,13 @@
         msg: >-
           OCPP CSMS handoff failed before activation; previous service restored
           when available: {{ ansible_failed_result.msg | default('verification failure') }}
+
+  always:
+    - name: Remove unused pending systemd unit
+      become: true
+      ansible.builtin.file:
+        path: "{{ ocpp_csms_service_path }}.pending"
+        state: absent
 
 - name: Ensure converged OCPP CSMS service is enabled and running
   become: true

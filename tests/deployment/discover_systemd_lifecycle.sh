@@ -293,7 +293,7 @@ from pathlib import Path
 import sys
 p = Path(sys.argv[1])
 source = p.read_text()
-anchor = "    - name: Verify OCPP CSMS storage access as systemd service user\n"
+anchor = "    - name: Mark candidate writer as potentially started before service start\n"
 assert source.count(anchor) == 1, "unexpected CSMS cutover pre-writer anchor"
 failure = (
     "    - name: Inject CI-only pre-writer failure after Discover quiesce\n"

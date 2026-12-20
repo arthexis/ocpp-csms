@@ -59,6 +59,7 @@ ocpp_csms_config_dir: /etc/ocpp-csms
 # Verify locally even when CSMS listens on all interfaces.
 ocpp_csms_verify_host: "{{ '127.0.0.1' if ocpp_csms_host in ['0.0.0.0', '::'] else ocpp_csms_host }}"
 ocpp_csms_listener_timeout: 10
+ocpp_csms_status_timeout: 30
 
 # Registration is opt-in; the console script ships in every immutable wheel.
 ocpp_csms_mcp_enabled: null

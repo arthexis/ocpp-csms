@@ -50,3 +50,40 @@ CI-only Discover fixtures live under `tests/deployment/fixtures/`, require
 the explicit disposable hosted-runner gate and dedicated dummy interface,
 and set their controller source root explicitly. Production playbooks and
 these fixtures both receive Ansible syntax and lint validation.
+
+## Critical handoff optimization (001 canary baseline)
+
+The P2/P3 operational validation on gway-001 reported a 29.880 s
+stop-request-to-verified-service handoff, versus 16.618 s in the preceding
+observation. Stage-only was 176 s, full deployment 249 s, and unchanged
+deployment 177 s. These are individual field observations, not a controlled
+benchmark; no charger was attached and continuous socket downtime was not
+measured. See the operational evidence in [#428](https://github.com/arthexis/ocpp-csms/issues/428#issuecomment-7895657331).
+
+Move selection assertions, service-user path/schema/WAL preflight, the full
+diagnostic CLI (including historical charger/RFID queries), and root-owned
+unit staging before provider withdrawal and Discover quiescence. The pending
+unit is not a loadable systemd unit; only publish it by same-directory rename
+once the old writer is stopped. Publish and daemon-reload together, leaving
+the writer-start boundary explicit. A matching live unit needs no publication.
+
+Retain one authoritative service-user SQLite verification after stop:
+identity, current schema, WAL, full integrity and a successful
+`BEGIN IMMEDIATE` followed by rollback, all in one connection. The preflight
+intentionally does not take a writer lock; never promote, migrate or create
+a database in the final gate. The first possible candidate writer start still
+blocks automatic rollback.
+
+Use one bounded task for TCP listener readiness and actual runtime status
+from the immutable release, checking PID-based running state, startup evidence,
+schema and storage health rather than repeating historical charger enumeration
+after start. Keep both checks inside the same stop-to-health timing receipt;
+preparation and release pointer/provider publication remain outside it.
+Retain the original phase names for comparing stop, storage, systemd,
+startup and health across deployments. The combined status check now has a
+separate configurable `ocpp_csms_status_timeout` (30 s default).
+
+These changes are intended to reduce offline Ansible round trips and
+diagnostic work. Field improvement remains unmeasured until a controlled
+canary rollout; compare the full timing receipt and phase breakdown, and
+measure independent listener downtime during that rollout if practical.
