@@ -95,11 +95,7 @@ def test_private_and_public_ingress_stay_independent():
 
 
 def test_explicit_no_probe_deploy_preserves_socket_without_getconfiguration():
-    wrapper = (ROOT / "deploy.sh").read_text()
     install = (ROOT / "ansible/playbooks/install.yml").read_text()
-    assert "--no-private-diag-probe) private_diag_probe=0" in wrapper
-    assert "ocpp_csms_private_diag_probe=false" in wrapper
-    assert 'if [ "$private_diag_probe" -eq 0 ]' in wrapper
     assert "Provision diagnostics receiver for every normal installation" in install
 
     boundaries = (

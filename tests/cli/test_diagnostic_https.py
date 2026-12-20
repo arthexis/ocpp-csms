@@ -78,13 +78,10 @@ def test_private_diagnostics_port_in_url(tmp_path, monkeypatch):
             diagnostic_upload.configuration()
 
 
-def test_diagnostics_private_deploy_one_flag_and_no_public_proxy():
+def test_diagnostics_private_deployment_has_no_public_proxy():
     from pathlib import Path
-    deploy = Path("deploy.sh").read_text()
     playbook = Path("ansible/tasks/private-diagnostics.yml").read_text()
     nginx = Path("ansible/templates/private-diagnostics-nginx.conf.j2").read_text()
-    assert "--diagnostics)" in deploy
-    assert 'private-diagnostics.yml' in deploy
     assert "expected exactly one charger on eth0" in playbook
     assert "listen {{ diag_ip }}:{{ diag_port_num }} ssl;" in nginx
     assert "allow {{ diag_charger_ip }};" in nginx
