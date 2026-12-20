@@ -86,11 +86,11 @@ expose=""
 email=""
 no_certbot=0
 uninstall=0
-dev=0
 stage_only=0
 diagnostics=0
 private_diag_probe=1
 diagnostics_port=
+diagnostics_port_seen=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -102,17 +102,18 @@ while [ "$#" -gt 0 ]; do
         --email=*) email=${1#--email=}; shift ;;
         --no-certbot) no_certbot=1; shift ;;
         --uninstall) uninstall=1; shift ;;
-        --dev) dev=1; shift ;;
         --stage-only) stage_only=1; shift ;;
         --diagnostics) diagnostics=1; shift ;;
         --no-private-diag-probe) private_diag_probe=0; shift ;;
         --diagnostics-port)
             [ "$#" -ge 2 ] || { printf 'Missing value for --diagnostics-port.\n' >&2; exit 2; }
-            [ -z "$diagnostics_port" ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
+            [ "$diagnostics_port_seen" -eq 0 ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
+            diagnostics_port_seen=1
             diagnostics_port=$2; shift 2 ;;
         --diagnostics-port=*)
-            [ -z "$diagnostics_port" ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
-            diagnostics_port=\${1#--diagnostics-port=}; shift ;;
+            [ "$diagnostics_port_seen" -eq 0 ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
+            diagnostics_port_seen=1
+            diagnostics_port=${1#--diagnostics-port=}; shift ;;
         --) shift; break ;;
         -*) printf 'Unknown deployment option: %s\n' "$1" >&2; exit 2 ;;
         *) break ;;
@@ -123,7 +124,7 @@ done
 # The playbook discovers exactly one charger on isolated eth0; fail closed otherwise.
 if [ "$diagnostics" -eq 1 ]; then
     if [ -n "$expose" ] || [ -n "$email" ] || [ "$no_certbot" -eq 1 ] ||
-       [ "$uninstall" -eq 1 ] || [ "$dev" -eq 1 ] ||
+       [ "$uninstall" -eq 1 ] ||
        [ "$stage_only" -eq 1 ] || [ "$private_diag_probe" -eq 0 ] || [ "$#" -ne 0 ]; then
         printf 'Use --diagnostics [--diagnostics-port PORT] (private charger-only receiver).\n' >&2
         exit 2
@@ -131,22 +132,22 @@ if [ "$diagnostics" -eq 1 ]; then
     case "$diagnostics_port" in
         *[!0-9]* ) printf 'Invalid diagnostics port.\n' >&2; exit 2 ;;
     esac
-    if [ -n "$diagnostics_port" ]; then
-        [ "$diagnostics_port" -ge 443 ] 2>/dev/null &&
+    if [ "$diagnostics_port_seen" -eq 1 ]; then
+        [ -n "$diagnostics_port" ] && [ "$diagnostics_port" -ge 443 ] 2>/dev/null &&
         [ "$diagnostics_port" -le 65535 ] 2>/dev/null || {
             printf 'Diagnostics port must be 443..65535.\n' >&2; exit 2; }
         exec ansible-playbook "$ROOT/ansible/playbooks/private-diagnostics.yml" -i localhost, -c local -e "diag_requested_port=$diagnostics_port"
     fi
     exec ansible-playbook "$ROOT/ansible/playbooks/private-diagnostics.yml" -i localhost, -c local
 fi
-if [ -n "$diagnostics_port" ]; then
+if [ "$diagnostics_port_seen" -eq 1 ]; then
     printf '%s\n' '--diagnostics-port requires --diagnostics.' >&2
     exit 2
 fi
 
 if [ "$uninstall" -eq 1 ]; then
     [ "$private_diag_probe" -eq 1 ] || { printf "%s\\n" "--no-private-diag-probe is invalid with --uninstall." >&2; exit 2; }
-    if [ -n "$expose" ] || [ -n "$email" ] || [ "$no_certbot" -eq 1 ] || [ "$dev" -eq 1 ] || [ "$stage_only" -eq 1 ] || [ "$#" -gt 0 ]; then
+    if [ -n "$expose" ] || [ -n "$email" ] || [ "$no_certbot" -eq 1 ] || [ "$stage_only" -eq 1 ] || [ "$#" -gt 0 ]; then
         printf '%s\n' '--uninstall must be used alone.' >&2
         exit 2
     fi
@@ -179,9 +180,14 @@ recover_exposure() {
             *.*) ;;
             *) continue ;;
         esac
-        if grep -q 'proxy_set_header Sec-WebSocket-Protocol' "$site" 2>/dev/null &&
-           grep -q 'proxy_pass http://127.0.0.1:' "$site" 2>/dev/null; then
-            hostname=$(basename "$site")
+        hostname=$(basename "$site")
+        if [ -L "$site" ] &&
+           [ "$(readlink -f "$site")" = "/etc/nginx/sites-available/$hostname" ] &&
+           grep -Fxq '# No plaintext OCPP: ACME challenge only.' "$site" 2>/dev/null &&
+           grep -Fq "server_name $hostname;" "$site" 2>/dev/null &&
+           grep -Fq '/var/www/ocpp-csms-acme' "$site" 2>/dev/null &&
+           grep -Fq 'proxy_set_header Sec-WebSocket-Protocol' "$site" 2>/dev/null &&
+           grep -Fq 'proxy_pass http://127.0.0.1:' "$site" 2>/dev/null; then
             case "$hostname" in
                 *[!a-z0-9.-]*|.*|*..*) continue ;;
             esac
@@ -206,11 +212,14 @@ fi
 # On an ordinary reinstall, refresh a previously configured public nginx
 # site after the application install; do not create exposure on private hosts.
 recovered_expose=""
-if [ -z "$expose" ] && [ "$stage_only" -eq 0 ] && [ "$dev" -eq 0 ]; then
+if [ -z "$expose" ] && [ "$stage_only" -eq 0 ]; then
     recovered_expose=$(configured_exposure) || exit $?
 fi
 
 if [ -n "$expose" ]; then
+    if [ "$stage_only" -eq 1 ]; then
+        printf '%s\n' '--expose cannot be combined with --stage-only.' >&2; exit 2
+    fi
     case "$expose" in
         *[!a-z0-9.-]*|.*|*..*|'') printf 'Invalid public DNS hostname.\n' >&2; exit 2 ;;
         *.*) ;;
@@ -222,7 +231,6 @@ if [ -n "$expose" ]; then
     if [ "$no_certbot" -eq 1 ]; then set -- -e ocpp_csms_no_certbot=true "$@"; fi
 fi
 
-if [ "$dev" -eq 1 ]; then set -- -e ocpp_csms_dev=true "$@"; fi
 if [ "$stage_only" -eq 1 ]; then set -- -e ocpp_csms_stage_only=true "$@"; fi
 # The regular receiver still installs; only live charger probing is suppressed.
 if [ "$private_diag_probe" -eq 0 ]; then set -- -e ocpp_csms_private_diag_probe=false "$@"; fi

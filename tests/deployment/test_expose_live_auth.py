@@ -136,3 +136,11 @@ def test_real_websocket_server_distinguishes_live_basic_from_stale_none():
     asyncio.run(check({"mode": "none"}, expect_authorized=False))
     # After restart: no-credential WS is challenged before a session starts.
     asyncio.run(check({"mode": "basic", "username": "KNOWN-CP"}, expect_authorized=True))
+
+
+def test_publish_ingress_selection_only_after_successful_promotion():
+    text = ROLE.read_text()
+    assert text.index("Stop after failed public WSS promotion") < text.index(
+        "Publish configured HTTPS diagnostic endpoint"
+    ) < text.index("Save authoritative exposure selection")
+    assert "ocpp_csms_dev is not defined" in text

@@ -133,3 +133,12 @@ def test_systemctl_result_returned_after_deadline_is_rejected(tmp_path, monkeypa
         with pytest.raises(TimeoutError, match="active_storage: deadline exceeded"):
             authority.active_storage(storage_root=root, proc_root=proc, deadline=102.0)
     run.assert_called_once()
+
+
+def test_systemctl_error_cannot_be_treated_as_first_install(tmp_path):
+    root, proc, _ = fixture(tmp_path)
+    with patch.object(authority.subprocess, "run",
+                      side_effect=CalledProcessError(1, ["systemctl"])) as run:
+        with pytest.raises(CalledProcessError):
+            authority.active_storage(storage_root=root, proc_root=proc)
+    run.assert_called_once()

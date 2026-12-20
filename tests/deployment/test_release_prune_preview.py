@@ -46,6 +46,25 @@ class ReleasePrunePreviewTests(unittest.TestCase):
         self.assertEqual(sorted(str(p) for p in self.base.rglob("*")), before)
         self.assertEqual(report, prune.preview(self.root, self.owner))
 
+    def test_historical_development_release_retains_normal_protection(self):
+        if self.owner != "csms":
+            self.skipTest("CSMS historical development releases")
+        previous_dev = "d" * 12 + "-dev"
+        retired_dev = "e" * 12 + "-dev"
+        for name in (previous_dev, retired_dev):
+            (self.releases / name).mkdir()
+        (self.root / "previous").unlink()
+        (self.root / "previous").symlink_to(self.releases / previous_dev)
+
+        report = prune.preview(self.root, self.owner)
+
+        self.assertEqual(report["status"], "candidates_ready")
+        protected = {row["name"]: row for row in report["protected"]}
+        self.assertIn(previous_dev, protected)
+        self.assertFalse(protected[previous_dev]["deletable"])
+        self.assertIn(retired_dev, [row["name"] for row in report["candidates"]])
+        self.assertTrue((self.releases / retired_dev).is_dir())
+
     def test_symlink_escape_and_malformed_release_fail_closed(self):
         (self.root / "current").unlink()
         (self.root / "current").symlink_to(self.base)

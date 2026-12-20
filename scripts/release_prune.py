@@ -12,6 +12,8 @@ import subprocess
 import sys
 
 PATTERNS = {
+    # Historical development releases still require pointer/runtime protection
+    # and normal explicit retention even though new installs are production-only.
     "csms": re.compile(r"[0-9a-f]{12}(?:-dev)?"),
     "reports": re.compile(r"[0-9a-f]{40}-pkg"),
 }

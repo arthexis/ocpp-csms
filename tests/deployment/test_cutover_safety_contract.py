@@ -12,7 +12,7 @@ ROLE = REPO_ROOT / "ansible/roles/ocpp_csms"
 def test_dependency_environment_is_scoped_to_immutable_release():
     source = (ROLE / "defaults/main.yml").read_text()
     key = source.split("ocpp_csms_dependency_key: >-", 1)[1].split(
-        "ocpp_csms_dependencies_dir:", 1
+        "ocpp_csms_dependency_dir:", 1
     )[0]
     assert "ocpp_csms_release_id" in key, (
         "cached dependency set can change under an old release"

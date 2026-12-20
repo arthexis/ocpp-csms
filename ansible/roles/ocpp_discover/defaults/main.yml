@@ -16,11 +16,6 @@ ocpp_discover_candidate_service_path: "{{ ocpp_discover_candidate_dir }}/{{ ocpp
 ocpp_discover_runtime_dir: /run/ocpp-discover
 ocpp_discover_persistent_dir: /var/lib/ocpp-discover
 
-ocpp_discover_packages:
-  - tcpdump
-  - nftables
-  - iproute2
-
 # Never infer permission to serve DHCP from discovered traffic.
 ocpp_discover_dhcp_enabled: false
 ocpp_discover_dhcp_start: ""

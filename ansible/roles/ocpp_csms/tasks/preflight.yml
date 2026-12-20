@@ -1,0 +1,79 @@
+---
+- name: Reject retired appliance development mode
+  ansible.builtin.assert:
+    that: ocpp_csms_dev is not defined
+    fail_msg: The appliance development mode has been removed; use a local development venv.
+
+- name: Validate supported OCPP CSMS appliance host
+  ansible.builtin.assert:
+    that:
+      - ansible_user_id != 'root'
+      - ansible_user_uid | int != 0
+      - ansible_facts.os_family == 'Debian'
+      - ansible_facts.architecture in ['aarch64', 'arm64', 'x86_64', 'amd64']
+      - ocpp_csms_host | length > 0
+      - >-
+        (ocpp_csms_wired_interface | default('')) == '' or
+        (ocpp_csms_wired_interface is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}$')
+         and ocpp_csms_host in ['0.0.0.0', '::'])
+      - ocpp_csms_port | int >= 1
+      - ocpp_csms_port | int <= 65535
+    fail_msg: >-
+      OCPP CSMS installation must run as a non-root deployment user on a
+      Debian-family ARM64 or x86_64 host with a valid listener host/port configuration.
+      Use Ansible become for privileged host changes instead of running the
+      playbook itself as root.
+
+# Read the candidate declaration on the controller; the target may not have
+# a checkout yet. Run the same dependency-free live-writer authority used by
+# storage_plan on the target, before any package or release mutation.
+- name: Read candidate schema version from controller checkout
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -I
+      - -c
+      - |
+        import ast
+        import sys
+        from pathlib import Path
+
+        source = ast.parse(Path(sys.argv[1]).read_text())
+        values = [
+            ast.literal_eval(node.value)
+            for node in source.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(target, ast.Name) and target.id == "CURRENT_SCHEMA_VERSION" for target in node.targets)
+        ]
+        if len(values) != 1 or type(values[0]) is not int or values[0] < 1:
+            raise SystemExit("invalid candidate schema declaration")
+        print(values[0])
+      - "{{ ocpp_csms_controller_source_dir }}/src/ocpp_csms/schema.py"
+  delegate_to: localhost
+  register: ocpp_csms_preflight_candidate_schema
+  changed_when: false
+  check_mode: false
+
+- name: Resolve live schema authority before deployment mutations
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', ocpp_csms_controller_source_dir + '/src/ocpp_csms/active_storage.py') }}"
+      - --service
+      - "{{ ocpp_csms_service_name }}"
+      - --storage-root
+      - "{{ ocpp_csms_data_dir }}"
+  register: ocpp_csms_preflight_active
+  changed_when: false
+  check_mode: false
+
+- name: Reject schema downgrade before any deployment mutation
+  ansible.builtin.assert:
+    that:
+      - >-
+        (ocpp_csms_preflight_active.stdout | from_json).active is none
+        or ((ocpp_csms_preflight_active.stdout | from_json).active | basename | int)
+           <= (ocpp_csms_preflight_candidate_schema.stdout | int)
+    fail_msg: Schema downgrade rejected against authoritative live CSMS storage.

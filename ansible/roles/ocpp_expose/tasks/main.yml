@@ -1,4 +1,9 @@
 ---
+- name: Reject retired appliance development mode
+  ansible.builtin.assert:
+    that: ocpp_csms_dev is not defined
+    fail_msg: The appliance development mode has been removed; use a local development venv.
+
 - name: Validate public WSS proxy deployment
   ansible.builtin.assert:
     that:
@@ -6,6 +11,7 @@
       - "'.' in ocpp_csms_expose"
       - ocpp_expose_upstream_port | int > 0
       - (ocpp_csms_wired_interface | default('')) == ''
+      - not (ocpp_csms_stage_only | default(false) | bool)
     fail_msg: Expose requires a valid FQDN, CSMS upstream port and a public ingress profile.
 
 - name: Verify Basic credentials are configured
@@ -191,24 +197,6 @@
     apply:
       become: true
 
-- name: Configure HTTPS diagnostic hostname for the CLI
-  become: true
-  ansible.builtin.file:
-    path: /etc/ocpp-csms
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
-- name: Publish configured HTTPS diagnostic endpoint
-  become: true
-  ansible.builtin.copy:
-    dest: /etc/ocpp-csms/diagnostics-https.json
-    content: "{{ {'hostname': ocpp_csms_expose} | to_json }}"
-    owner: root
-    group: root
-    mode: "0644"
-
 - name: Inspect installed legacy diagnostics cleanup timer
   become: true
   ansible.builtin.stat:
@@ -334,14 +322,15 @@
       ansible.builtin.fail:
         msg: WSS promotion failed; previous nginx site restored where available.
 
-- name: Persist successfully activated exposure hostname
+# The CSMS role owns the persistent configuration directory and its permissions.
+- name: Publish configured HTTPS diagnostic endpoint
   become: true
-  ansible.builtin.file:
-    path: /etc/ocpp-csms
-    state: directory
+  ansible.builtin.copy:
+    dest: /etc/ocpp-csms/diagnostics-https.json
+    content: "{{ {'hostname': ocpp_csms_expose} | to_json }}"
     owner: root
     group: root
-    mode: "0755"
+    mode: "0644"
 
 - name: Save authoritative exposure selection
   become: true
