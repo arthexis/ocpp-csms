@@ -96,6 +96,40 @@ resident lifecycle. The physical reboot and reconnection qualification in
   with Discover disabled and verify Watchtower remains reachable. Restore the
   original lifecycle if evidence is missing.
 
+#### P2 qualification evidence
+
+The hosted wired lab uses a pinned `ocpp-simulator` in disposable network
+and mount namespaces and a private CSMS database. It qualifies finite
+commissioning, then starts a **new** connection with the commissioning
+process absent on both the direct listener and redirected TCP/8000 and
+TCP/80. The original ingress SYN tuple must identify exactly one new CSMS
+session with events after the pre-connect watermark, including
+BootNotification, StatusNotification and five accepted Heartbeats. Check
+the unchanged CSMS process, complete live nftables ruleset, saved receipt
+and fragment, and isolated management connection. Replay boot loading of
+the Discover rule and finite address restoration without running Discover
+again, then repeat the same connection proof. The real systemd fixture
+separately checks persistent lifecycle policy and rollback; neither
+fixture substitutes for a physical reboot or live Reports replication.
+
+For an authorized field check, record the installed revision (not just the
+merged PR), active CSMS PID/schema, charger/connector state, event
+watermark, current transport tuple, live rules and hashes of the receipt
+and fragment, IP/alias journals, DHCP service state, Reports forwarding
+watermark and management health. **Do not proceed** if the rule has multiple
+owners, legacy duplicate live rules, an unresolved alias or an open
+transaction. Stop only Discover and preserve its boot policy for the
+first test. Require a genuinely new connection at the original endpoint
+within five minutes, five consecutive fresh session-linked Heartbeats,
+unchanged baseline networking and CSMS PID, and Reports/management
+continuity. A surviving old WebSocket is not acceptance. Do not force a
+charger reset to manufacture evidence. Restore the original Discover
+service state on success or abort, and verify recovery. A reboot with
+Discover disabled is a separate authorized maintenance operation; verify
+the reboot's new boot ID, rule and required alias restoration, fresh
+OCPP proof and Reports/management health, then restore the initial policy.
+Do not switch the fleet default until physical acceptance is documented.
+
 ### Discover truth model
 
 Discover keeps three distinct kinds of truth:

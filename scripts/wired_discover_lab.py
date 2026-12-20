@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import select
 from pathlib import Path
 import signal
@@ -70,7 +71,7 @@ async def client(host, port, mode):
 
 
 
-async def simulator(host, port):
+async def simulator(host, port, qualify=False):
     from importlib.metadata import version
 
     from ocpp.v16 import call
@@ -106,7 +107,14 @@ async def simulator(host, port):
                 connector_id=1, error_code="NoError", status="Available",
             )), 5)
             print("BootNotification: Accepted, connector 1: Available", flush=True)
-            await asyncio.wait_for(stop.wait(), 45)
+            if qualify:
+                for _ in range(5):
+                    reply = await asyncio.wait_for(point.call(call.HeartbeatPayload()), 5)
+                    assert reply.current_time
+                    await asyncio.sleep(0.15)
+                print("Five Heartbeats: accepted", flush=True)
+            else:
+                await asyncio.wait_for(stop.wait(), 45)
         finally:
             receiver.cancel()
             await asyncio.gather(receiver, return_exceptions=True)
@@ -152,7 +160,7 @@ int initgroups(const char *user, gid_t group) {
     # Supply an empty owned directory so the lab never consumes installed policy.
     for config in ("/etc/ocpp-discover", "/etc/ocpp-csms"):
         Path(config).mkdir(exist_ok=True)
-        run("mount", "-t", "tmpfs", "tmpfs", config)
+        run("mount", "-t", "tmpfs", "-o", "mode=0755", "tmpfs", config)
     cert, key = directory / "cert.pem", directory / "key.pem"
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
         "-keyout", str(key), "-out", str(cert), "-days", "1", "-subj", "/CN=wired-lab",
@@ -199,15 +207,16 @@ int initgroups(const char *user, gid_t group) {
         validate_storage(data, server.pid)
 
         def launch(name, host, port, mode):
-            if mode == "ocpp":
+            if mode in {"ocpp", "qualification"}:
                 simulator_python = os.environ.get("OCPP_WIRED_LAB_SIMULATOR_PYTHON", sys.executable)
-                command = (simulator_python, str(SCRIPT), "--simulator", host, str(port))
+                flag = "--simulator-qualification" if mode == "qualification" else "--simulator"
+                command = (simulator_python, str(SCRIPT), flag, host, str(port))
             else:
                 command = (sys.executable, str(SCRIPT), "--client", host, str(port), mode)
-            pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True} if mode == "ocpp" else {}
+            pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "text": True} if mode in {"ocpp", "qualification"} else {}
             proc = subprocess.Popen(ns(name, *command), **pipes)
             children.append(proc)
-            if mode == "ocpp":
+            if mode in {"ocpp", "qualification"}:
                 assert select.select([proc.stdout], [], [], 30)[0], "simulator imports timed out"
                 assert proc.stdout.readline().strip() == "simulator client loaded"
             return proc
@@ -233,7 +242,8 @@ int initgroups(const char *user, gid_t group) {
                     "from urllib.request import urlopen; "
                     "assert urlopen('http://10.74.3.2:8080',timeout=2).status==200"))
 
-        def discover(port, status, mode="ocpp", persistent=None, reason=None, test_expiry=False):
+        def discover(port, status, mode="ocpp", persistent=None, reason=None, test_expiry=False,
+                     commissioning=False):
             state = persistent or Path(tempfile.mkdtemp(dir=directory))
             expression = (
                 "from pathlib import Path; from ocpp_discover.service import run_service; "
@@ -243,6 +253,16 @@ int initgroups(const char *user, gid_t group) {
                 f"assert r['status']=={status!r}, r; "
                 f"assert {reason is None!r} or r.get('reason')=={reason!r}, r; print(r)"
             )
+            if commissioning:
+                # Exercise the finite production commissioning operation, rather
+                # than the resident service loop bounded by the test itself.
+                expression = (
+                    "from ocpp_discover.commission import commission; "
+                    f"r=commission(data_dir={str(data)!r}, persistent_dir={str(state)!r}, "
+                    f"runtime_dir={str(runtime)!r}, interface='eth0', listen_port=9000, "
+                    f"wired_auto=True, tcp_seconds=5, connect_timeout=3); "
+                    f"assert r['status']=={status!r}, r; print(r)"
+                )
             peer = launch("sim", TARGET, port, mode) if mode == "ocpp" else None
             discovery = subprocess.Popen(ns("sat", sys.executable, "-c", expression), start_new_session=True)
             children.append(discovery)
@@ -304,6 +324,61 @@ int initgroups(const char *user, gid_t group) {
                 print(peer.stdout.read(), end="", flush=True)
             return state
 
+        def reconnect_without_discover(port, state, phase):
+            # All earlier commissioning/capture children must have exited. The
+            # only long-lived lab processes are CSMS and the management server.
+            assert all(p.poll() is not None for p in children if p not in (server, web))
+            assert server.poll() is None
+            check_management()
+            before = run(*ns("sat", "nft", "-s", "list", "ruleset"), capture_output=True).stdout
+            receipt_path = state / "discovered.json"
+            fragment = Path("/etc/ocpp-discover/nftables.conf")
+            saved = tuple(p.read_bytes() if p.exists() else None for p in (receipt_path, fragment))
+            with sqlite3.connect(data / DATABASE_FILENAME) as conn:
+                watermark = conn.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+                previous = {row[0] for row in conn.execute("SELECT session_id FROM discovery_sessions")}
+            # Capture only the new original ingress SYN, before destination NAT.
+            ingress = subprocess.Popen(ns(
+                "sat", "timeout", "20", "tcpdump", "-p", "-nn", "-l", "-i", "eth0",
+                "-c", "1", f"src host {PEER} and dst host {TARGET} and dst port {port} "
+                "and tcp[tcpflags] & (tcp-syn|tcp-ack) == tcp-syn",
+            ), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            children.append(ingress)
+            for line in ingress.stderr:
+                if "listening on" in line:
+                    break
+            else:
+                raise AssertionError("ingress capture never became ready")
+            peer = launch("sim", TARGET, port, "qualification")
+            peer.stdin.write("start\n")
+            peer.stdin.close()
+            assert peer.wait(timeout=30) == 0
+            assert "Five Heartbeats: accepted" in peer.stdout.read()
+            captured, errors = ingress.communicate(timeout=5)
+            assert ingress.returncode == 0, errors
+            match = re.search(rf"\b{re.escape(PEER)}\.(\d+) > {re.escape(TARGET)}\.{port}:",
+                              captured)
+            assert match, captured
+            source_port = int(match.group(1))
+            with sqlite3.connect(data / DATABASE_FILENAME) as conn:
+                sessions = conn.execute(
+                    "SELECT session_id FROM discovery_sessions WHERE charger_id = ? "
+                    "AND remote_ip = ? AND remote_port = ?", (CHARGER, PEER, source_port),
+                ).fetchall()
+                assert len(sessions) == 1 and sessions[0][0] not in previous, sessions
+                actions = conn.execute(
+                    "SELECT e.action FROM events e JOIN discovery_event_sessions x ON e.id=x.event_id "
+                    "WHERE x.session_id=? AND e.id>? AND e.direction='in' AND e.charger_id=? ORDER BY e.id",
+                    (sessions[0][0], watermark, CHARGER),
+                ).fetchall()
+                assert actions == [(a,) for a in ["BootNotification", "StatusNotification"] + ["Heartbeat"] * 5], actions
+            assert server.poll() is None
+            assert run(*ns("sat", "nft", "-s", "list", "ruleset"), capture_output=True).stdout == before
+            assert tuple(p.read_bytes() if p.exists() else None for p in (receipt_path, fragment)) == saved
+            check_management()
+            print(f"PASS: {phase} original TCP/{port}, fresh session and five Heartbeats "
+                  "with unchanged CSMS process, rules, receipt and management", flush=True)
+
         route("sat", "10.74.1.0/24", "10.74.3.1")
         discover(8100, "deferred", "tcp", reason="wired_contact_return_route")
         route("sat", "10.74.1.0/24", "10.74.2.1")
@@ -318,7 +393,7 @@ table ip lab_snat {
         discover(8100, "deferred", "tcp", reason="wired_contact_gateway_source")
         run(*ns("router", "nft", "delete", "table", "ip", "lab_snat"))
 
-        direct = discover(9000, "direct")
+        direct = discover(9000, "direct", commissioning=True)
         neighbors = json.loads(run(
             *ns("sat", "ip", "-j", "neigh", "show", "dev", "eth0"),
             capture_output=True,
@@ -327,10 +402,24 @@ table ip lab_snat {
                    for row in neighbors), neighbors
         assert all(row["dst"] != PEER for row in neighbors), neighbors
         assert not (direct / "discovered.json").exists()
+        reconnect_without_discover(9000, direct, "direct one-shot reconnect")
         for port in (8000, 80):
-            state = discover(port, "discovered")
+            state = discover(port, "discovered", commissioning=True)
             receipt = json.loads((state / "discovered.json").read_text())["receipt"]
             assert receipt["source_ip"] == PEER and receipt["destination_port"] == port, receipt
+            reconnect_without_discover(port, state, "redirected one-shot reconnect")
+            # Simulate loss and boot loading of ONLY the Discover-owned table.
+            # This is not a host reboot; systemd lifecycle is separately tested.
+            run(*ns("sat", "nft", "delete", "table", "ip", "ocpp_field_redirect"))
+            run(*ns("sat", "nft", "-f", "/etc/ocpp-discover/nftables.conf"))
+            restore = (
+                "from ocpp_discover.lifecycle import restore_addresses; "
+                f"r=restore_addresses(persistent_dir={str(state)!r}, runtime_dir={str(runtime)!r}, "
+                f"data_dir={str(data)!r}, interface='eth0', listen_port=9000, require_live=True); "
+                "assert r['status']=='no_address_journal', r"
+            )
+            run(*ns("sat", sys.executable, "-c", restore))
+            reconnect_without_discover(port, state, "boot-rule reload reconnect")
             run(*ns("sat", "nft", "delete", "table", "ip", "ocpp_field_redirect"))
             if port == 8000:
                 run(*ns("sat", "nft", "-f", "/etc/ocpp-discover/nftables.conf"))
@@ -406,7 +495,8 @@ table ip lab_snat {
                 JOIN events AS e ON e.id = x.event_id
                 WHERE e.direction = 'in' GROUP BY s.remote_ip, e.action
             """).fetchall()
-        assert (PEER, "BootNotification", 5) in rows and (PEER, "StatusNotification", 5) in rows, rows
+        assert (PEER, "BootNotification", 10) in rows and (PEER, "StatusNotification", 10) in rows, rows
+        assert (PEER, "Heartbeat", 25) in rows, rows
         assert ("10.74.2.3", "BootNotification", 2) in rows, rows
         address("sim", "eth0", "fd74:2::3/64")
         ipv6_data = directory / "ipv6"
@@ -455,8 +545,8 @@ table ip lab_snat {
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--client"]:
         asyncio.run(client(sys.argv[2], int(sys.argv[3]), sys.argv[4]))
-    elif sys.argv[1:2] == ["--simulator"]:
-        asyncio.run(simulator(sys.argv[2], int(sys.argv[3])))
+    elif sys.argv[1:2] in (["--simulator"], ["--simulator-qualification"]):
+        asyncio.run(simulator(sys.argv[2], int(sys.argv[3]), qualify=sys.argv[1] == "--simulator-qualification"))
     elif sys.argv[1:2] == ["--isolated"]:
         assert os.readlink("/proc/self/ns/net") != sys.argv[2]
         assert os.readlink("/proc/self/ns/mnt") != sys.argv[3]
