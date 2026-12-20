@@ -113,6 +113,8 @@ jobs:
                 "CSMS tests")
                   ocpp-csms --help >/dev/null
                   ocpp-discover --help >/dev/null
+                  # Match Debian 12 field Ansible; execute actual role argv roundtrip.
+                  python -m pip install ansible-core==2.14.18
                   timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ocpp_discover --ignore=tests/ansible
                   ;;
                 "Discover tests")
