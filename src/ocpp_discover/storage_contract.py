@@ -9,6 +9,7 @@ import argparse
 from pathlib import Path
 import sqlite3
 import subprocess
+import time
 
 from ocpp_csms.schema import DATABASE_FILENAME
 
@@ -52,16 +53,24 @@ def validate_storage(data_dir: str | Path, pid: int, *, proc_root: Path = Path("
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate Discover against the live CSMS storage.")
     parser.add_argument("--data-dir", required=True)
+    parser.add_argument("--wait-seconds", type=int, choices=range(31), default=0)
     args = parser.parse_args(argv)
-    try:
-        result = subprocess.run(
-            ["systemctl", "show", "ocpp-csms.service", "-p", "MainPID", "--value"],
-            capture_output=True, text=True, check=True,
-        )
-        validate_storage(args.data_dir, int(result.stdout.strip()))
-    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
-        parser.exit(1, f"{exc}\n")
-    return 0
+    deadline = time.monotonic() + args.wait_seconds
+    while True:
+        try:
+            result = subprocess.run(
+                ["systemctl", "show", "ocpp-csms.service", "-p", "MainPID", "--value"],
+                capture_output=True, text=True, check=True, timeout=5,
+            )
+            validate_storage(args.data_dir, int(result.stdout.strip()))
+            return 0
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                parser.exit(1, f"{exc}\n")
+            # Type=simple only orders process creation, not successful exec or
+            # SQLite readiness. A one-shot boot restore gets a bounded wait.
+            time.sleep(min(0.5, remaining))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,14 @@
+[Unit]
+Description=Restore proven OCPP charger address configuration
+Wants=network-online.target ocpp-csms.service
+After=network-online.target nftables.service ocpp-csms.service
+Before=ocpp-discover.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=120
+ExecStartPre="{{ ocpp_discover_python }}" -m ocpp_discover.storage_contract --data-dir "{{ ocpp_discover_data_dir }}" --wait-seconds 30
+ExecStart="{{ ocpp_discover_python }}" -m ocpp_discover.lifecycle restore-addresses --data-dir "{{ ocpp_discover_data_dir }}" --runtime-dir "{{ ocpp_discover_runtime_dir }}" --persistent-dir "{{ ocpp_discover_persistent_dir }}" --interface "{{ ocpp_discover_interface }}" --listen-port {{ ocpp_discover_port }}{{ (' --direct-pair ' ~ (ocpp_discover_direct_pair | join(' '))) if ocpp_discover_direct_pair else '' }}{{ (' --duplicate-recovery ' ~ (ocpp_discover_duplicate_recovery | join(' '))) if ocpp_discover_duplicate_recovery else '' }}
+
+[Install]
+WantedBy=multi-user.target

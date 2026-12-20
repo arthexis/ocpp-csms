@@ -3,18 +3,18 @@ from __future__ import annotations
 import argparse
 import sys
 
-from ocpp_discover import dhcp_observe, direct_evidence, discover, duplicate_ip, operator, service, tls_observe
+from ocpp_discover import commission, dhcp_observe, direct_evidence, discover, duplicate_ip, operator, service, tls_observe
 
 
 def _help_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ocpp-discover",
-        description="Operate and inspect the resident OCPP Discover service.",
+        description="Commission and inspect OCPP charger network adaptation.",
     )
     parser.add_argument(
         "command",
         nargs="?",
-        help="status, diagnostics, service, run, cleanup, dhcp-observe, direct-observe, duplicate-observe, or tls-observe",
+        help="status, diagnostics, commission, service, run, cleanup, dhcp-observe, direct-observe, duplicate-observe, or tls-observe",
     )
     return parser
 
@@ -37,6 +37,8 @@ def main(argv: list[str] | None = None) -> int:
         return duplicate_ip.main(arguments[1:])
     if command == "tls-observe":
         return tls_observe.main(arguments[1:])
+    if command == "commission":
+        return commission.invoke(arguments[1:])
     if command == "service":
         return service.main(arguments[1:])
     if command in {"run", "cleanup"}:

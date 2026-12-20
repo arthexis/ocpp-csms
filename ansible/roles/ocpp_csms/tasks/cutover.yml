@@ -30,6 +30,23 @@
             (ocpp_csms_candidate_service_state.stat.checksum | default('candidate-missing')))
       }}
 
+- name: Check Discover one-shot activity before any release convergence
+  ansible.builtin.command:
+    argv: [systemctl, show, "{{ item }}", -p, Type, -p, ActiveState]
+  loop:
+    - ocpp-discover.service
+    - ocpp-discover-restore.service
+  register: ocpp_csms_discover_oneshots
+  changed_when: false
+  failed_when: false
+
+- name: Refuse deployment during explicitly requested Discover work
+  ansible.builtin.assert:
+    that:
+      - "'Type=oneshot' not in item.stdout or ('ActiveState=inactive' in item.stdout or 'ActiveState=failed' in item.stdout)"
+    fail_msg: Wait for the bounded Discover operation to finish before deploying.
+  loop: "{{ ocpp_csms_discover_oneshots.results }}"
+
 - name: Preserve previous live systemd unit
   become: true
   ansible.builtin.copy:

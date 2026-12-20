@@ -186,6 +186,44 @@
     name: nftables.service
     enabled: true
 
+- name: Inspect recorded Discover lifecycle policy
+  become: true
+  ansible.builtin.stat:
+    path: "{{ ocpp_discover_lifecycle_path }}"
+  register: ocpp_discover_lifecycle_file
+
+- name: Read recorded Discover lifecycle
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ ocpp_discover_lifecycle_path }}"
+  register: ocpp_discover_lifecycle_record
+  when: ocpp_discover_lifecycle_file.stat.exists
+
+- name: Resolve Discover lifecycle (resident only for unconfigured hosts)
+  ansible.builtin.set_fact:
+    ocpp_discover_effective_lifecycle: >-
+      {{ ocpp_discover_lifecycle if (ocpp_discover_lifecycle | length > 0)
+         else ((ocpp_discover_lifecycle_record.content | b64decode | trim)
+               if ocpp_discover_lifecycle_file.stat.exists else 'resident') }}
+
+- name: Validate effective Discover lifecycle
+  ansible.builtin.assert:
+    that:
+      - ocpp_discover_effective_lifecycle in ['resident', 'on_demand']
+
+- name: Verify inherited network state before allowing on-demand operation
+  become: true
+  ansible.builtin.command:
+    argv: >-
+      {{ [ocpp_discover_python, '-m', 'ocpp_discover.lifecycle', 'check-on-demand',
+          '--persistent-dir', ocpp_discover_persistent_dir,
+          '--runtime-dir', ocpp_discover_runtime_dir, '--require-live',
+          '--interface', ocpp_discover_interface, '--listen-port', ocpp_discover_port | string]
+          + (['--direct-pair'] + ocpp_discover_direct_pair if ocpp_discover_direct_pair else [])
+          + (['--duplicate-recovery'] + ocpp_discover_duplicate_recovery if ocpp_discover_duplicate_recovery else []) }}
+  changed_when: false
+  when: ocpp_discover_effective_lifecycle == 'on_demand'
+
 - name: Ensure OCPP Discover candidate directory exists
   ansible.builtin.file:
     path: "{{ ocpp_discover_candidate_dir }}"
@@ -206,6 +244,31 @@
       - "{{ ocpp_discover_candidate_service_path }}"
   changed_when: false
 
+- name: Inspect existing Discover unit
+  become: true
+  ansible.builtin.stat:
+    path: "{{ ocpp_discover_service_path }}"
+  register: ocpp_discover_live_unit
+
+- name: Quiesce existing Discover before installing on-demand policy
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ ocpp_discover_service_name }}"
+    state: stopped
+    enabled: false
+  when:
+    - ocpp_discover_effective_lifecycle == 'on_demand'
+    - ocpp_discover_live_unit.stat.exists
+
+- name: Record explicit or inherited lifecycle
+  become: true
+  ansible.builtin.copy:
+    content: "{{ ocpp_discover_effective_lifecycle }}\n"
+    dest: "{{ ocpp_discover_lifecycle_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
 - name: Install live OCPP Discover systemd unit
   become: true
   ansible.builtin.copy:
@@ -215,26 +278,34 @@
     mode: "0644"
   register: ocpp_discover_unit_install
 
+- name: Converge on-demand Discover boot integration
+  ansible.builtin.include_tasks: on-demand.yml
+
 - name: Enable OCPP Discover at boot
   become: true
   ansible.builtin.systemd_service:
     name: "{{ ocpp_discover_service_name }}"
     enabled: true
     daemon_reload: "{{ ocpp_discover_unit_install.changed }}"
+  when: ocpp_discover_effective_lifecycle == 'resident'
 
 - name: Restart OCPP Discover when its effective unit changes
   become: true
   ansible.builtin.systemd_service:
     name: "{{ ocpp_discover_service_name }}"
     state: restarted
-  when: ocpp_discover_unit_install.changed
+  when:
+    - ocpp_discover_effective_lifecycle == 'resident'
+    - ocpp_discover_unit_install.changed
 
 - name: Ensure unchanged OCPP Discover service is running
   become: true
   ansible.builtin.systemd_service:
     name: "{{ ocpp_discover_service_name }}"
     state: started
-  when: not ocpp_discover_unit_install.changed
+  when:
+    - ocpp_discover_effective_lifecycle == 'resident'
+    - not ocpp_discover_unit_install.changed
 
 - name: Confirm OCPP Discover service is enabled
   ansible.builtin.command:
@@ -245,6 +316,7 @@
   register: ocpp_discover_enabled
   changed_when: false
   failed_when: ocpp_discover_enabled.stdout.strip() != 'enabled'
+  when: ocpp_discover_effective_lifecycle == 'resident'
 
 - name: Confirm OCPP Discover service is active
   ansible.builtin.command:
@@ -258,6 +330,7 @@
   until: ocpp_discover_active.stdout.strip() == 'active'
   retries: 20
   delay: 1
+  when: ocpp_discover_effective_lifecycle == 'resident'
 
 - name: Converge optional Discover DHCP server
   ansible.builtin.include_tasks: dhcp.yml

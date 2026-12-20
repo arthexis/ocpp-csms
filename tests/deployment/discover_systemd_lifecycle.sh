@@ -345,3 +345,41 @@ sudo systemctl is-active --quiet ocpp-discover.service || fail "advanced Discove
 [[ "$(snapshot)" == "$before" ]] || fail "forward repair changed durable state"
 assert_nft_unchanged
 echo "PASS: real Discover Ansible/systemd first install, restart, idempotence, old-schema fail-closed, postwriter fail-forward and persistent/network-state preservation on dummy CI ocppci0"
+
+# Explicit lifecycle selection is sticky; idle commissioning does not restart
+# CSMS or alter kernel/persistent network ownership. Boot-only unit is finite.
+csms_pid="$(sudo systemctl show ocpp-csms.service -p MainPID --value)"
+(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=on_demand)
+assert_on_demand() {
+  [[ "$(sudo systemctl is-enabled ocpp-discover.service || true)" == disabled ]] || fail "commissioning enabled at boot"
+  [[ "$(sudo systemctl is-active ocpp-discover.service || true)" == inactive ]] || fail "commissioning not inactive"
+  [[ "$(discover_pid)" == 0 ]] || fail "resident Discover process left running"
+  [[ "$(sudo systemctl show ocpp-discover.service -p Type --value)" == oneshot ]] || fail "commissioning not oneshot"
+  [[ "$(sudo systemctl is-enabled ocpp-discover-restore.service)" == enabled ]] || fail "boot restoration not enabled"
+  [[ "$(sudo systemctl show ocpp-csms.service -p MainPID --value)" == "$csms_pid" ]] || fail "CSMS restarted"
+  assert_nft_unchanged
+}
+assert_on_demand
+on_demand_snapshot="$(snapshot)"
+(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+assert_on_demand
+[[ "$(snapshot)" == "$on_demand_snapshot" ]] || fail "on-demand redeploy changed persistent configuration"
+sudo systemctl start ocpp-discover-restore.service
+[[ "$(sudo systemctl show ocpp-discover-restore.service -p MainPID --value)" == 0 ]] || fail "boot restoration left process"
+# No peer on the dummy link: a bounded commissioning request must not claim success.
+# The CLI preserves exit 3 while systemd treats the deferred outcome as expected,
+# leaving the disabled unit inactive without a reset-failed or resident restart.
+commission_status=0
+timeout 90s sudo /usr/local/bin/ocpp-discover commission || commission_status=$?
+[[ "$commission_status" == 3 ]] || fail "quiet dummy commissioning did not defer"
+[[ "$(sudo systemctl show ocpp-discover.service -p ExecMainStatus --value)" == 3 ]] || fail "quiet commissioning status was lost"
+assert_on_demand
+(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+assert_on_demand
+[[ "$(snapshot)" == "$on_demand_snapshot" ]] || fail "redeploy after deferred commissioning changed persistent configuration"
+(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=resident)
+assert_active
+[[ "$(sudo systemctl is-enabled ocpp-discover-restore.service || true)" == disabled ]] || fail "resident rollback left boot-only restore enabled"
+[[ "$(snapshot)" == "$before" ]] || fail "return to resident changed durable state"
+assert_nft_unchanged
+echo "PASS: explicit on-demand convergence, sticky policy, finite boot restore and commissioning, resident rollback"
