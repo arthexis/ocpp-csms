@@ -74,7 +74,13 @@ printf '{"hostname":"example.test"}\n' | sudo tee "$diagnostics" >/dev/null
 printf 'diagnostic evidence\n' | sudo tee "$archive" >/dev/null
 printf 'TLS evidence\n' | sudo tee "$tls" >/dev/null
 sudo nginx -t
-sudo systemctl reload nginx
+# Hosted runners may have nginx installed but inactive; only the disposable
+# fixture starts it. Uninstall itself must never start an inactive service.
+if sudo systemctl is-active --quiet nginx; then
+  sudo systemctl reload nginx
+else
+  sudo systemctl start nginx
+fi
 private_live() { curl --noproxy '*' --silent --fail --max-time 1 "http://127.0.0.1:$port/" >/dev/null; }
 for _ in {1..20}; do private_live && break; sleep 0.2; done
 private_live || die "fixture endpoint was not live"
