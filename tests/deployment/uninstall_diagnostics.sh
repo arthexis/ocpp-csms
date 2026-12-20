@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run last on a disposable GitHub-hosted integration runner only.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/timing_receipts.sh"
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ "$(id -u)" != 0 ]]
 root="$HOME/.local/share/ocpp-csms"
@@ -123,3 +124,14 @@ test "$(stat -c '%d:%i' "$db")" = "$db_id"
 sudo test -f "$unrelated"
 test "$(stat -c '%d:%i' "$db")" = "$db_id"
 echo "PASS: bounded diagnostics uninstall, idempotence, unrelated configuration and durable evidence preserved"
+
+# Recover the same installation without changing retained application data.
+run_timed_deploy reinstall-after-uninstall handoff --no-private-diag-probe
+assert_current_release
+sudo systemctl is-active --quiet ocpp-csms-diagnose.socket
+test "$(stat -c '%d:%i' "$db")" = "$db_id"
+python3 tests/deployment/discover_storage_contract.py
+sudo grep -F 'another application' "$unrelated" >/dev/null
+sudo grep -F 'diagnostic evidence' "$archive" >/dev/null
+sudo grep -F 'TLS evidence' "$tls" >/dev/null
+echo "PASS: reinstall reuses retained SQLite, restores receiver and preserves unrelated evidence"

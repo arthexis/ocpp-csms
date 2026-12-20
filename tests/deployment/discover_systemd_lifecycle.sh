@@ -197,24 +197,24 @@ assert_on_demand() {
 }
 
 # Fresh install defaults to disabled one-shot commissioning and finite restore.
-ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
+ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 csms_pid="$(sudo systemctl show ocpp-csms.service -p MainPID --value)"
 assert_on_demand
 [[ "$(sudo cat /etc/ocpp-discover/lifecycle-mode)" == on_demand ]] || fail "fresh default not recorded"
 [[ -z "$(sudo systemctl show ocpp-discover.service -p ExecMainStartTimestamp --value)" ]] || fail "fresh install ran commissioning"
 fresh_snapshot="$(snapshot)"
-ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
+ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 assert_on_demand
 [[ "$(snapshot)" == "$fresh_snapshot" ]] || fail "fresh default redeploy modified durable state"
 
 # Explicit resident remains supported for the existing upgrade/rollback tests.
-ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=resident
+ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=resident
 assert_active
 [[ "$(sudo cat /etc/ocpp-discover/lifecycle-mode)" == resident ]] || fail "explicit resident not recorded"
 # Simulate an unmarked legacy install on the disposable hosted runner only.
 legacy_pid="$(discover_pid)"
 sudo rm /etc/ocpp-discover/lifecycle-mode
-ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
+ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 assert_active
 [[ "$(discover_pid)" == "$legacy_pid" ]] || fail "legacy migration restarted resident Discover"
 [[ "$(sudo cat /etc/ocpp-discover/lifecycle-mode)" == resident ]] || fail "legacy resident policy not preserved"
@@ -227,7 +227,7 @@ old_schema="$(schema_from_source src/ocpp_csms/schema.py)"
   fail "initial schema mismatch"
 before="$(snapshot)"
 pid="$(discover_pid)"
-ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
+ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 assert_active
 [[ "$(discover_pid)" == "$pid" ]] || fail "Discover restarted in no-op redeploy"
 [[ "$(snapshot)" == "$before" ]] || fail "no-op modified Discover persistent state"
@@ -239,11 +239,11 @@ git worktree add --detach "$tmp/same-schema" HEAD
 git -C "$tmp/same-schema" -c user.name='Stage A CI' -c user.email='ci@example.invalid' \
     commit --allow-empty -qm 'fixture: same-schema release upgrade'
 old_pid="$(discover_pid)"
-(cd "$tmp/same-schema" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+(cd "$tmp/same-schema" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
 assert_active
 [[ "$(discover_pid)" != "$old_pid" ]] || fail "same-schema release left old Discover process running"
 pid="$(discover_pid)"
-(cd "$tmp/same-schema" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+(cd "$tmp/same-schema" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
 [[ "$(discover_pid)" == "$pid" ]] || fail "same-release redeploy restarted Discover"
 [[ "$(snapshot)" == "$before" ]] || fail "same-schema upgrade changed Discover persistent state"
 assert_nft_unchanged
@@ -306,7 +306,7 @@ git -C "$tmp/pre" add ansible/roles/ocpp_csms/tasks/cutover.yml
 git -C "$tmp/pre" -c user.name='Stage A CI' -c user.email='ci@example.invalid' \
     commit -qm 'fixture: fail pre-writer after Discover quiescence'
 
-if (cd "$tmp/pre" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml \
+if (cd "$tmp/pre" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml \
     -i localhost, -c local -e ocpp_stage_a_ci_fixture=true) >"$tmp/prewriter.log" 2>&1; then
   fail "pre-writer fault unexpectedly succeeded"
 fi
@@ -337,7 +337,7 @@ assert_nft_unchanged
 echo "PASS: pre-writer fault after active Discover quiesce restores CSMS and Discover, old schema, SQLite inode/prior evidence, receipts and nftables"
 
 # Deliberately fail between successful CSMS writer handoff and Discover role.
-if (cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-postwriter.yml \
+if (cd "$tmp/new" && ansible-playbook tests/deployment/fixtures/ci-discover-postwriter.yml \
     -i localhost, -c local -e ocpp_stage_a_ci_fixture=true) >"$tmp/fault.log" 2>&1; then
   fail "postwriter fixture unexpectedly succeeded"
 fi
@@ -366,7 +366,7 @@ sudo systemctl reset-failed ocpp-discover.service || true
 [[ "$(snapshot)" == "$before" ]] || fail "negative restart changed persistent state"
 
 # Forward repair by the normal product installer at the candidate schema.
-(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+(cd "$tmp/new" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
 [[ "$(csms_dir)" == "$HOME/ocpp-csms-data/schemas/$new_schema" ]] ||
   fail "forward repair changed CSMS schema unexpectedly"
 sudo systemctl is-active --quiet ocpp-discover.service || fail "Discover not restored"
@@ -382,10 +382,10 @@ echo "PASS: real Discover Ansible/systemd first install, restart, idempotence, o
 # Explicit lifecycle selection is sticky; idle commissioning does not restart
 # CSMS or alter kernel/persistent network ownership. Boot-only unit is finite.
 csms_pid="$(sudo systemctl show ocpp-csms.service -p MainPID --value)"
-(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=on_demand)
+(cd "$tmp/new" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=on_demand)
 assert_on_demand
 on_demand_snapshot="$(snapshot)"
-(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+(cd "$tmp/new" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
 assert_on_demand
 [[ "$(snapshot)" == "$on_demand_snapshot" ]] || fail "on-demand redeploy changed persistent configuration"
 sudo systemctl start ocpp-discover-restore.service
@@ -398,10 +398,10 @@ timeout 90s sudo /usr/local/bin/ocpp-discover commission || commission_status=$?
 [[ "$commission_status" == 3 ]] || fail "quiet dummy commissioning did not defer"
 [[ "$(sudo systemctl show ocpp-discover.service -p ExecMainStatus --value)" == 3 ]] || fail "quiet commissioning status was lost"
 assert_on_demand
-(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+(cd "$tmp/new" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
 assert_on_demand
 [[ "$(snapshot)" == "$on_demand_snapshot" ]] || fail "redeploy after deferred commissioning changed persistent configuration"
-(cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=resident)
+(cd "$tmp/new" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=resident)
 assert_active
 [[ "$(sudo systemctl is-enabled ocpp-discover-restore.service || true)" == disabled ]] || fail "resident rollback left boot-only restore enabled"
 [[ "$(snapshot)" == "$before" ]] || fail "return to resident changed durable state"

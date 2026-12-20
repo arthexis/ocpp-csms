@@ -1,18 +1,18 @@
 """Run the real release ownership gate in disposable venvs without network."""
 from pathlib import Path
 import subprocess
-import textwrap
 import venv
 
 import pytest
 
+from tests.ansible_contract import argv, one_task, read_yaml
 from tests.support import REPO_ROOT
 
 
 def _probe():
-    tasks = (REPO_ROOT / "ansible/roles/ocpp_csms/tasks/release_prepare.yml").read_text()
-    task = tasks.split("- name: Verify immutable release owns its runtime and dependencies", 1)[1]
-    return textwrap.dedent(task.split("      - |\n", 1)[1].split("\n      - ", 1)[0])
+    tasks = read_yaml(REPO_ROOT / "ansible/roles/ocpp_csms/tasks/release_prepare.yml")
+    task = one_task(tasks, lambda t: argv(t)[1:4] == ["-I", "-B", "-c"])
+    return argv(task)[4]
 
 
 @pytest.fixture

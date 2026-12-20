@@ -1,10 +1,10 @@
 """Exercise the actual controller schema extractor and live-authority wiring."""
 import subprocess
 import sys
-import textwrap
 
 import pytest
 
+from tests.ansible_contract import action, argv, one_task, read_yaml, task_index
 from tests.support import REPO_ROOT
 
 
@@ -12,8 +12,9 @@ PREFLIGHT = REPO_ROOT / "ansible/roles/ocpp_csms/tasks/preflight.yml"
 
 
 def _candidate_script():
-    return textwrap.dedent(PREFLIGHT.read_text().split("      - |\n", 1)[1]
-                           .split("\n      - ", 1)[0])
+    tasks = read_yaml(PREFLIGHT)
+    task = one_task(tasks, lambda t: t.get("register") == "ocpp_csms_preflight_candidate_schema")
+    return argv(task)[argv(task).index("-c") + 1]
 
 
 @pytest.mark.parametrize("version", [8, 9, 12])
@@ -41,16 +42,15 @@ def test_invalid_or_ambiguous_candidate_schema_rejected(tmp_path, source):
 
 
 def test_preflight_reuses_live_storage_authority_before_packages():
-    text = PREFLIGHT.read_text()
-    assert "delegate_to: localhost" in text
-    assert "/src/ocpp_csms/active_storage.py" in text
-    assert "{{ ocpp_csms_service_name }}" in text
-    assert "{{ ocpp_csms_data_dir }}" in text
-    assert "is none" in text
-    assert "systemctl" not in text
-    assert text.index("Reject retired appliance development mode") < text.index(
-        "Read candidate schema version from controller checkout"
-    )
-    assert text.index("Resolve live schema authority") < text.index(
-        "Reject schema downgrade"
-    )
+    tasks = read_yaml(PREFLIGHT)
+    candidate = one_task(tasks, lambda t: t.get("register") == "ocpp_csms_preflight_candidate_schema")
+    live = one_task(tasks, lambda t: t.get("register") == "ocpp_csms_preflight_active")
+    assert candidate["delegate_to"] == "localhost"
+    assert "/src/ocpp_csms/active_storage.py" in argv(live)[3]
+    assert argv(live)[4:] == ["--service", "{{ ocpp_csms_service_name }}",
+                             "--storage-root", "{{ ocpp_csms_data_dir }}"]
+    assert not any("systemctl" in str(argv(t)) for t in tasks)
+    retired = task_index(tasks, lambda t: action(t, "assert").get("that") == "ocpp_csms_dev is not defined")
+    gate = task_index(tasks, lambda t: "ocpp_csms_preflight_active.stdout" in str(action(t, "assert")))
+    assert retired < tasks.index(candidate) < tasks.index(live) < gate
+    assert "is none" in str(action(tasks[gate], "assert")["that"])

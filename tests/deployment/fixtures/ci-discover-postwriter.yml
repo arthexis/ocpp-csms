@@ -6,6 +6,8 @@
   gather_facts: true
   vars:
     ocpp_csms_host: "127.0.0.1"
+    # Test fixture is intentionally outside the production playbooks directory.
+    ocpp_csms_controller_source_dir: "{{ playbook_dir }}/../../.."
   tasks:
     - name: Refuse execution outside the isolated CI fixture
       ansible.builtin.assert:
@@ -13,7 +15,18 @@
           - lookup('ansible.builtin.env', 'GITHUB_ACTIONS') == 'true'
           - lookup('ansible.builtin.env', 'RUNNER_ENVIRONMENT') == 'github-hosted'
           - ocpp_stage_a_ci_fixture | default(false) | bool
+          - ocpp_csms_host == '127.0.0.1'
         fail_msg: Stage A fixture is restricted to an explicitly gated CI VM.
+
+    - name: Inspect isolated dummy interface
+      ansible.builtin.stat:
+        path: /sys/class/net/ocppci0
+      register: ci_dummy_interface
+
+    - name: Require dedicated dummy interface before writer handoff
+      ansible.builtin.assert:
+        that:
+          - ci_dummy_interface.stat.exists
 
     - name: Perform real CSMS-only schema handoff
       ansible.builtin.include_role:
