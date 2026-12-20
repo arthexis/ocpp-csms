@@ -38,13 +38,15 @@ ocpp-discover service ...
 ### On-demand lifecycle (default for new installations)
 
 The default is `on_demand` for a new Discover installation with no existing
-unit, state directories or recorded lifecycle. Installation does not start
-commissioning automatically. For an existing installation:
+unit, state directories, saved redirect fragment or recorded lifecycle. The
+first-install selection is recorded before provisioning Discover integration,
+so an interrupted install retains the selection on retry. Installation does
+not start commissioning automatically. For an existing installation:
 
 - An explicit `ocpp_discover_lifecycle` override takes precedence.
 - Otherwise retain the root-owned selection in `/etc/ocpp-discover/lifecycle-mode`.
-- If the marker is missing but a Discover unit or state directory already
-  exists, retain `resident` conservatively; do not retire a legacy daemon
+- If the marker is missing but a Discover unit, state directory or saved redirect fragment
+  already exists, retain `resident` conservatively; do not retire a legacy daemon
   automatically. Qualify that appliance before selecting `on_demand`.
 
 On a separately qualified appliance, select `ocpp_discover_lifecycle: on_demand`
