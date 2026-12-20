@@ -186,9 +186,42 @@ assert_active() {
     fail "Discover failed after startup"
 }
 
-# Install actual roles on disposable dummy ocppci0, then prove same-sha no-op.
+assert_on_demand() {
+  [[ "$(sudo systemctl is-enabled ocpp-discover.service || true)" == disabled ]] || fail "commissioning enabled at boot"
+  [[ "$(sudo systemctl is-active ocpp-discover.service || true)" == inactive ]] || fail "commissioning not inactive"
+  [[ "$(discover_pid)" == 0 ]] || fail "resident Discover process left running"
+  [[ "$(sudo systemctl show ocpp-discover.service -p Type --value)" == oneshot ]] || fail "commissioning not oneshot"
+  [[ "$(sudo systemctl is-enabled ocpp-discover-restore.service)" == enabled ]] || fail "boot restoration not enabled"
+  [[ "$(sudo systemctl show ocpp-csms.service -p MainPID --value)" == "$csms_pid" ]] || fail "CSMS restarted"
+  assert_nft_unchanged
+}
+
+# Fresh install defaults to disabled one-shot commissioning and finite restore.
+ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
+csms_pid="$(sudo systemctl show ocpp-csms.service -p MainPID --value)"
+assert_on_demand
+[[ "$(sudo cat /etc/ocpp-discover/lifecycle-mode)" == on_demand ]] || fail "fresh default not recorded"
+[[ -z "$(sudo systemctl show ocpp-discover.service -p ExecMainStartTimestamp --value)" ]] || fail "fresh install ran commissioning"
+fresh_snapshot="$(snapshot)"
+ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
+assert_on_demand
+[[ "$(snapshot)" == "$fresh_snapshot" ]] || fail "fresh default redeploy modified durable state"
+
+# Explicit resident remains supported for the existing upgrade/rollback tests.
+ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=resident
+assert_active
+[[ "$(sudo cat /etc/ocpp-discover/lifecycle-mode)" == resident ]] || fail "explicit resident not recorded"
+# Simulate an unmarked legacy install on the disposable hosted runner only.
+legacy_pid="$(discover_pid)"
+sudo rm /etc/ocpp-discover/lifecycle-mode
 ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 assert_active
+[[ "$(discover_pid)" == "$legacy_pid" ]] || fail "legacy migration restarted resident Discover"
+[[ "$(sudo cat /etc/ocpp-discover/lifecycle-mode)" == resident ]] || fail "legacy resident policy not preserved"
+[[ "$(sudo systemctl show ocpp-csms.service -p MainPID --value)" == "$csms_pid" ]] || fail "CSMS restarted on legacy policy adoption"
+echo "PASS: new default on-demand, sticky policy, explicit resident opt-in and unmarked legacy preservation"
+
+# Prove same-sha resident no-op.
 old_schema="$(schema_from_source src/ocpp_csms/schema.py)"
 [[ "$(csms_dir)" == "$HOME/ocpp-csms-data/schemas/$old_schema" ]] ||
   fail "initial schema mismatch"
@@ -350,15 +383,6 @@ echo "PASS: real Discover Ansible/systemd first install, restart, idempotence, o
 # CSMS or alter kernel/persistent network ownership. Boot-only unit is finite.
 csms_pid="$(sudo systemctl show ocpp-csms.service -p MainPID --value)"
 (cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true -e ocpp_discover_lifecycle=on_demand)
-assert_on_demand() {
-  [[ "$(sudo systemctl is-enabled ocpp-discover.service || true)" == disabled ]] || fail "commissioning enabled at boot"
-  [[ "$(sudo systemctl is-active ocpp-discover.service || true)" == inactive ]] || fail "commissioning not inactive"
-  [[ "$(discover_pid)" == 0 ]] || fail "resident Discover process left running"
-  [[ "$(sudo systemctl show ocpp-discover.service -p Type --value)" == oneshot ]] || fail "commissioning not oneshot"
-  [[ "$(sudo systemctl is-enabled ocpp-discover-restore.service)" == enabled ]] || fail "boot restoration not enabled"
-  [[ "$(sudo systemctl show ocpp-csms.service -p MainPID --value)" == "$csms_pid" ]] || fail "CSMS restarted"
-  assert_nft_unchanged
-}
 assert_on_demand
 on_demand_snapshot="$(snapshot)"
 (cd "$tmp/new" && ansible-playbook ansible/playbooks/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
