@@ -180,9 +180,14 @@ recover_exposure() {
             *.*) ;;
             *) continue ;;
         esac
-        if grep -q 'proxy_set_header Sec-WebSocket-Protocol' "$site" 2>/dev/null &&
-           grep -q 'proxy_pass http://127.0.0.1:' "$site" 2>/dev/null; then
-            hostname=$(basename "$site")
+        hostname=$(basename "$site")
+        if [ -L "$site" ] &&
+           [ "$(readlink -f "$site")" = "/etc/nginx/sites-available/$hostname" ] &&
+           grep -Fxq '# No plaintext OCPP: ACME challenge only.' "$site" 2>/dev/null &&
+           grep -Fq "server_name $hostname;" "$site" 2>/dev/null &&
+           grep -Fq '/var/www/ocpp-csms-acme' "$site" 2>/dev/null &&
+           grep -Fq 'proxy_set_header Sec-WebSocket-Protocol' "$site" 2>/dev/null &&
+           grep -Fq 'proxy_pass http://127.0.0.1:' "$site" 2>/dev/null; then
             case "$hostname" in
                 *[!a-z0-9.-]*|.*|*..*) continue ;;
             esac
