@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/timing_receipts.sh"
 
 # Intent: an application upgrade within current schema reuses the existing database.
 # Setup: deploy the real PR base revision, without modifying its schema declaration.
@@ -29,7 +30,11 @@ if (( TEST_SCHEMA < BASE_SCHEMA )); then
   echo "::error::Candidate schema is older than base; no automatic downgrade is supported"
   exit 1
 fi
-(cd /tmp/ocpp-csms-base && ./deploy.sh)
+(
+  cd /tmp/ocpp-csms-base
+  run_timed_deploy clean-install handoff
+  assert_current_release
+)
 sudo systemctl is-active --quiet ocpp-csms.service
 sudo systemctl is-enabled --quiet ocpp-csms.service
 /usr/local/bin/ocpp-csms --help >/dev/null
@@ -55,7 +60,8 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
   old_identity="$(stat -c '%d:%i:%s' "$old_db")"
   old_hash="$(sha256sum "$old_db" | cut -d' ' -f1)"
-  (umask 0002; ./deploy.sh)
+  (umask 0002; run_timed_deploy schema-advance handoff)
+  assert_current_release
   test "$(stat -c %a "$HOME/.local/share/ocpp-csms/current/venv/bin/ocpp-csms-mcp")" = 755
   # Read-only Stage A integration of the installed writer and rendered Discover unit.
   python3 tests/deployment/discover_storage_contract.py
@@ -155,7 +161,8 @@ stable["events"] = [{k: value for k, value in event.items() if k != "direction"}
 print(json.dumps(stable, sort_keys=True))
 PY
 )"
-(umask 0002; ./deploy.sh)
+(umask 0002; run_timed_deploy same-schema-upgrade handoff)
+assert_current_release
 test "$(stat -c %a "$HOME/.local/share/ocpp-csms/current/venv/bin/ocpp-csms-mcp")" = 755
 test "$(stat -c '%d:%i' "$db")" = "$old_inode"
 new_release="$(readlink -f "$HOME/.local/share/ocpp-csms/current")"

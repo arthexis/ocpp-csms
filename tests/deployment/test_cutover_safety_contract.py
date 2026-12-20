@@ -1,81 +1,87 @@
-"""Immutable release, dependency compatibility and writer-rollback safety contracts.
-
-End-to-end installation fixtures are added to the existing Ansible integration
-runner; these structural invariants catch unsafe refactors earlier.
-"""
-from pathlib import Path
+"""Structured invariants complement the real writer-fault integration fixtures."""
+from tests.ansible_contract import action, argv, conditions, one_task, read_yaml, task_file, task_index
 from tests.support import REPO_ROOT
 
 ROLE = REPO_ROOT / "ansible/roles/ocpp_csms"
+WRITER = "{{ ocpp_csms_service_name }}"
+DISCOVER = "ocpp-discover.service"
+
+
+def _tasks(file):
+    return read_yaml(ROLE / "tasks" / file)
+
+
+def _activation():
+    return one_task(_tasks("cutover.yml"), lambda t: "block" in t and "rescue" in t)
+
+
+def _service(name, state):
+    return lambda t: (action(t, "systemd_service").get("name") == name
+                      and action(t, "systemd_service").get("state") == state)
 
 
 def test_dependency_environment_is_scoped_to_immutable_release():
-    defaults = (ROLE / "defaults/main.yml").read_text()
-    build = (ROLE / "tasks/release_build.yml").read_text()
-    prepare = (ROLE / "tasks/release_prepare.yml").read_text()
-    assert 'ocpp_csms_release_venv: "{{ ocpp_csms_release_dir }}/venv"' in defaults
-    assert "ocpp_csms_dependency_venv" not in defaults + build
-    assert 'virtualenv: "{{ ocpp_csms_release_venv }}"' in build
-    assert "ocpp_csms_dependencies.pth" not in build
-    assert "runtime distribution outside immutable release" in prepare
-    assert "build-system" in build and "pyproject.toml" in build
+    defaults = read_yaml(ROLE / "defaults/main.yml")
+    build = _tasks("release_build.yml")
+    prepare = _tasks("release_prepare.yml")
+    assert defaults["ocpp_csms_release_venv"] == "{{ ocpp_csms_release_dir }}/venv"
+    assert "ocpp_csms_dependency_venv" not in defaults and "ocpp_csms_dependency_venv" not in str(build)
     assert "ocpp_csms_runtime_requirements" not in defaults
+    assert "ocpp_csms_dependencies.pth" not in str(build)
+    assert any("runtime distribution outside immutable release" in str(argv(t)) for t in prepare)
+    metadata = one_task(build, lambda t: t.get("register") == "ocpp_csms_build_metadata")
+    assert "build-system" in str(argv(metadata)) and "pyproject.toml" in str(argv(metadata))
 
 
 def test_installation_checks_wheel_requirements_before_cutover():
-    build = (ROLE / "tasks/release_build.yml").read_text()
-    prepare = (ROLE / "tasks/release_prepare.yml").read_text()
-    main = (ROLE / "tasks/main.yml").read_text()
-    install = build.split("- name: Install OCPP CSMS application wheel", 1)[1]
-    assert "--no-deps" not in install
-    assert prepare.index("Build missing immutable release") < prepare.index(
-        "Verify release wheel dependency compatibility")
-    assert "- -m\n      - pip\n      - check" in prepare
-    assert main.index("import_tasks: release_prepare.yml") < main.index(
-        "Perform controlled OCPP CSMS handoff")
+    build = _tasks("release_build.yml")
+    install = action(one_task(build, lambda t: action(t, "pip").get("virtualenv") ==
+                              "{{ ocpp_csms_release_venv }}"), "pip")
+    assert "no-deps" not in str(install)
+    prepare = _tasks("release_prepare.yml")
+    assert task_index(prepare, lambda t: task_file(t, "release_build.yml")) < task_index(
+        prepare, lambda t: argv(t)[-3:] == ["-m", "pip", "check"])
+    main = _tasks("main.yml")
+    assert task_index(main, lambda t: task_file(t, "release_prepare.yml")) < task_index(
+        main, lambda t: task_file(t, "cutover.yml"))
 
 
 def test_any_candidate_writer_start_blocks_automatic_rollback():
-    source = (ROLE / "tasks/cutover.yml").read_text()
-    mark = source.split(
-        "- name: Mark candidate writer as potentially started before service start",
-        1,
-    )[1].split("- name: Enable and start candidate OCPP CSMS service", 1)[0]
-    assert "ocpp_csms_candidate_writer_may_have_started: true" in mark
-    assert "when:" not in mark
-    assert "not (ocpp_csms_candidate_writer_may_have_started" in source
+    phase = _activation()
+    body, rescue = phase["block"], phase["rescue"]
+    marker = body[task_index(body, lambda t: action(t, "set_fact").get(
+        "ocpp_csms_candidate_writer_may_have_started") is True)]
+    assert "when" not in marker
+    assert body.index(marker) < task_index(body, _service(WRITER, "started"))
+    assert "not (ocpp_csms_candidate_writer_may_have_started" in str(action(rescue[0], "assert")["that"])
 
 
 def test_discover_quiescence_before_writer_handoff():
-    source = (ROLE / "tasks/cutover.yml").read_text()
-    assert source.index("Quiesce Discover before changing CSMS schema") < source.index(
-        "Stop existing OCPP CSMS service"
-    )
-    assert source.index("Refuse writer handoff while Discover remains active") < source.index(
-        "Stop existing OCPP CSMS service"
-    )
-    assert "ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target" in source
+    body = _activation()["block"]
+    stop_writer = task_index(body, _service(WRITER, "stopped"))
+    assert task_index(body, _service(DISCOVER, "stopped")) < stop_writer
+    assert task_index(body, lambda t: "ocpp_csms_discover_stopped.rc != 0"
+                      in action(t, "assert").get("that", [])) < stop_writer
+    observe = one_task(body, lambda t: t.get("register") == "ocpp_csms_discover_before_switch")
+    assert "ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target" in conditions(observe)
 
 
 def test_recovery_only_restores_discover_after_old_csms_and_before_writer():
-    source = (ROLE / "tasks/cutover.yml").read_text()
-    rescue = source.split("  rescue:", 1)[1]
-    assert rescue.index("Refuse automatic rollback after activation or writer start") < \
-        rescue.index("Restart previous managed service after pre-activation failure") < \
-        rescue.index("Restore prior Discover after safe pre-writer CSMS recovery")
-    restore = rescue.split("Restore prior Discover after safe pre-writer CSMS recovery", 1)[1]
-    restore = restore.split("- name: Report unsuccessful pre-activation handoff", 1)[0]
-    assert "ocpp_csms_discover_was_active | default(false) | bool" in restore
-    assert "ocpp_csms_current_state.stat.islnk | default(false)" in restore
+    rescue = _activation()["rescue"]
+    assert "not (ocpp_csms_candidate_writer_may_have_started" in str(action(rescue[0], "assert")["that"])
+    assert 0 < task_index(rescue, _service(WRITER, "started")) < task_index(
+        rescue, _service(DISCOVER, "started"))
+    restore = one_task(rescue, _service(DISCOVER, "started"))
+    assert "ocpp_csms_discover_was_active | default(false) | bool" in conditions(restore)
+    assert "ocpp_csms_current_state.stat.islnk | default(false)" in conditions(restore)
 
 
 def test_prepared_candidate_is_not_live_storage_authority():
-    storage = (ROLE / "tasks/storage_plan.yml").read_text()
-    assert "python" in storage and "ocpp_csms.active_storage" in storage
-    assert storage.index("Resolve actual active CSMS writer directory") < storage.index(
-        "Capture active storage directory for preflight and handoff"
-    )
-    assert "ocpp_csms_live_storage_info.active" in storage
-    assert "ocpp_csms_storage_selection.active | default" not in storage
-    cutover = (ROLE / "tasks/cutover.yml").read_text()
-    assert "ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target" in cutover
+    storage = _tasks("storage_plan.yml")
+    read = task_index(storage, lambda t: "ocpp_csms.active_storage" in argv(t))
+    capture = task_index(storage, lambda t: "ocpp_csms_active_data_dir" in action(t, "set_fact"))
+    assert read < capture
+    value = action(storage[capture], "set_fact")["ocpp_csms_active_data_dir"]
+    assert "ocpp_csms_live_storage_info.active" in value
+    assert "ocpp_csms_storage_selection.active" not in value
+    assert "ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target" in str(_activation()["block"])

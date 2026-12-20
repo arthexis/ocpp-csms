@@ -2,6 +2,7 @@
 # End-to-end acceptance checks. Run only on an isolated disposable CI runner
 # after deploy.sh has installed the service.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/timing_receipts.sh"
 
 root="$HOME/.local/share/ocpp-csms"
 storage="$HOME/ocpp-csms-data"
@@ -35,7 +36,8 @@ mkdir -p "$before_data/transactions"
 archive="$before_data/transactions/ci-preservation-probe.json"
 printf '{"ci_probe":true}\n' > "$archive"
 archive_hash="$(sha256sum "$archive" | cut -d' ' -f1)"
-./deploy.sh
+run_timed_deploy unchanged-reinstall unchanged
+assert_current_release
 test "$(readlink -f "$current")" = "$before_release" || die "same commit switched release"
 test "$(pid)" = "$before_pid" || die "same commit restarted service"
 test "$(active_data_dir)" = "$before_data" || die "same schema changed data directory"
@@ -44,7 +46,8 @@ test "$(stat -c '%d:%i' "$before_data/ocpp-csms.sqlite3")" = "$db_identity" || d
 test "$(sha256sum "$archive" | cut -d' ' -f1)" = "$archive_hash" || die "same schema changed archive"
 
 # Safe staging must never perform a live handoff or change database identity.
-./deploy.sh --stage-only
+run_timed_deploy stage-only unchanged --stage-only
+assert_current_release
 test "$(pid)" = "$before_pid" || die "stage-only interrupted service"
 test "$(readlink -f "$current")" = "$before_release" || die "stage-only switched release"
 test "$(stat -c '%d:%i' "$before_data/ocpp-csms.sqlite3")" = "$db_identity" || die "stage-only replaced database"
