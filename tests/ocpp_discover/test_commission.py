@@ -113,3 +113,18 @@ def test_operator_command_refuses_resident_unit(monkeypatch):
                         lambda argv, **kw: seen.append(argv) or SimpleNamespace(stdout="simple\n"))
     assert commission.invoke([]) == 1
     assert len(seen) == 1
+
+def test_migration_rejects_journal_outside_installed_profile(tmp_path, monkeypatch):
+    persistent = tmp_path / "state"
+    r = make_receipt()
+    handoff.persist_discovered(persistent, r)
+    lifecycle.direct_alias.claim_path(persistent).touch()
+    monkeypatch.setattr(lifecycle.direct_alias, "_read", lambda path: SimpleNamespace(
+        interface="other0", peer=r.source_ip, target=r.destination_ips[0],
+    ))
+    with pytest.raises(RuntimeError, match="direct_claim_scope_changed"):
+        lifecycle.check_on_demand(
+            persistent_dir=persistent, runtime_dir=tmp_path, interface=r.interface,
+            direct_pair=(r.source_ip, r.destination_ips[0]),
+        )
+    assert handoff.load_discovered(persistent) == r

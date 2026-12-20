@@ -98,7 +98,7 @@ def test_main_uses_systemd_mainpid(tmp_path, capsys):
         assert storage_contract.main(["--data-dir", str(active)]) == 0
     run.assert_called_once_with(
         ["systemctl", "show", "ocpp-csms.service", "-p", "MainPID", "--value"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, check=True, timeout=5,
     )
     validate.assert_called_once_with(str(active), 123)
     assert capsys.readouterr().err == ""
@@ -182,3 +182,14 @@ def test_preflight_and_fail_forward_order_preserved():
     assert "Refuse automatic rollback after activation or writer start" in cutover
     assert unit.index("ExecStartPre=") < unit.index("ExecStart=")
     assert "OCPP_DISCOVER_ALLOW_ROUTED_HTTP_80" not in unit
+
+def test_boot_readiness_wait_retries_transient_mainpid(tmp_path):
+    _, active, _, _, _ = _fixture(tmp_path)
+    response = CompletedProcess(["systemctl"], 0, stdout="123\n")
+    with patch.object(storage_contract.subprocess, "run", return_value=response), \
+         patch.object(storage_contract, "validate_storage",
+                      side_effect=[RuntimeError("writer not ready"), active]) as validate, \
+         patch.object(storage_contract.time, "sleep") as sleep:
+        assert storage_contract.main(["--data-dir", str(active), "--wait-seconds", "30"]) == 0
+    assert validate.call_count == 2
+    sleep.assert_called_once()
