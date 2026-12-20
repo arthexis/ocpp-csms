@@ -126,8 +126,8 @@ def test_shared_receiver_check_and_probe_boundaries():
     install = (ROOT / "ansible/playbooks/install.yml").read_text()
     private = (ROOT / "ansible/tasks/private-diagnostics.yml").read_text()
     verify = (ROOT / "ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml").read_text()
-    assert "ocpp_diagnostics_verify_protocol: false" in install
-    assert "ocpp_diagnostics_verify_protocol | default(true) | bool" in verify
+    assert "ocpp_diagnostics_receiver_verify_protocol: false" in install
+    assert "ocpp_diagnostics_receiver_verify_protocol | default(true) | bool" in verify
     assert "private_diagnostics_auto.py" in private
     assert '"ip", "-j", "neigh"' not in private
     assert private.index("Verify shared diagnostic receiver") < private.index("  rescue:")

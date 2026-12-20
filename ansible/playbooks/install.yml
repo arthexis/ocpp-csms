@@ -83,7 +83,7 @@
         tasks_from: verify
       vars:
         # Normal bootstrap must not activate the receiver or probe the charger.
-        ocpp_diagnostics_verify_protocol: false
+        ocpp_diagnostics_receiver_verify_protocol: false
       when: not (ocpp_csms_stage_only | default(false) | bool)
 
     # Offline bootstrap must not fail or create an unverified ingress.

@@ -90,10 +90,6 @@
         import sys
         import sysconfig
 
-        import ocpp
-        import ocpp_csms
-        import websockets
-
         root = pathlib.Path(sys.argv[1]).resolve(strict=True)
         if pathlib.Path(sys.prefix).resolve() != root:
             raise SystemExit("unexpected release Python prefix")
@@ -101,6 +97,15 @@
         link = purelib / "ocpp_csms_dependencies.pth"
         if not purelib.resolve().is_relative_to(root) or link.exists() or link.is_symlink():
             raise SystemExit("release uses external or legacy dependency indirection")
+        stdlib = pathlib.Path(sysconfig.get_path("stdlib")).resolve()
+        stdlib_zip = stdlib.parent / f"python{sys.version_info.major}{sys.version_info.minor}.zip"
+        for entry in sys.path:
+            path = pathlib.Path(entry).resolve()
+            if not (path.is_relative_to(root) or path.is_relative_to(stdlib) or path == stdlib_zip):
+                raise SystemExit(f"runtime search path outside immutable release or stdlib: {path}")
+        import ocpp
+        import ocpp_csms
+        import websockets
         for module in (ocpp, ocpp_csms, websockets):
             if not pathlib.Path(module.__file__).resolve().is_relative_to(root):
                 raise SystemExit(f"runtime module outside immutable release: {module.__name__}")
