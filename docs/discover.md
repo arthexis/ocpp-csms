@@ -130,6 +130,31 @@ the reboot's new boot ID, rule and required alias restoration, fresh
 OCPP proof and Reports/management health, then restore the initial policy.
 Do not switch the fleet default until physical acceptance is documented.
 
+If an existing idle WebSocket survives the stop, an explicitly authorized
+operator can close **only that exact session** through the local CSMS Unix
+control socket (service UID or root). This avoids relying on kernel
+`INET_DIAG_DESTROY` support:
+
+```sh
+ocpp-csms close-idle-session --cp CHARGE_POINT_ID --session-id SESSION_ID
+```
+
+Obtain the exact current session ID from the active evidence database and
+correlate its peer with the live TCP socket. No default charger or session
+is inferred. The CSMS refuses an unrecognized/superseded session, any
+open transaction, busy control or inbound CALL, missing physical connector
+knowledge, non-Available occupancy, and missing/stale (over 120 seconds)
+current-session StatusNotifications. On reconnecting hardware that does not
+emit statuses, obtain fresh StatusNotifications with the separately
+authorized existing OCPP TriggerMessage operation before the close. Do
+not use historical connector status as a substitute. Independently ensure
+the physical charger is idle and protected from new use during the
+maintenance window. The operation sends only a normal WebSocket close,
+not OCPP Reset, ChangeAvailability or a transaction command. A confirmed
+close is not proof of reconnect. Never retry an unconfirmed close blindly;
+restore Discover if the separately timed five-minute fresh-ingress gate
+fails. The operator, not this primitive, owns capture and recovery.
+
 ### Discover truth model
 
 Discover keeps three distinct kinds of truth:

@@ -33,6 +33,10 @@ class ChargePointSession(SessionCommands, SessionHandlers, OcppChargePoint):
         self.connection = connection
         # Live occupancy belongs to this connection, never to archival evidence.
         self.connector_statuses: dict[int, str] = {}
+        self.connector_status_observed_at: dict[int, float] = {}
+        self.inbound_call_active = False
+        self.control_requests = 0
+        self.qualification_closing = False
 
     def _record(
         self,
@@ -79,18 +83,25 @@ class ChargePointSession(SessionCommands, SessionHandlers, OcppChargePoint):
         return policy.status(id_tag)
 
     async def _handle_call(self, msg: Call):
-        response = await super()._handle_call(msg)
-        if response is None:
-            return None
+        self.inbound_call_active = True
+        if msg.action in {"Authorize", "StartTransaction"}:
+            # A new charging attempt invalidates prior affirmative idle proof.
+            self.connector_status_observed_at.clear()
+        try:
+            response = await super()._handle_call(msg)
+            if response is None:
+                return None
 
-        transaction_id = None
-        if msg.action == "StartTransaction":
-            transaction_id = int(response.payload["transactionId"])
+            transaction_id = None
+            if msg.action == "StartTransaction":
+                transaction_id = int(response.payload["transactionId"])
 
-        self._record_response(
-            msg.action,
-            response.payload,
-            transaction_id=transaction_id,
-        )
-        return response
+            self._record_response(
+                msg.action,
+                response.payload,
+                transaction_id=transaction_id,
+            )
+            return response
+        finally:
+            self.inbound_call_active = False
 

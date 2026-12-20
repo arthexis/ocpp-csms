@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any
 
 from ocpp.routing import on
@@ -39,9 +40,14 @@ class SessionHandlers:
     async def on_status_notification(self, **payload: Any) -> call_result.StatusNotificationPayload:
         self._record("StatusNotification", payload)
         try:
+            connector = int(payload["connector_id"])
+            # A rejected/stale notification cannot refresh affirmative idle proof.
+            self.connector_status_observed_at.pop(connector, None)
             accepted = self.events.record_connector_status(self.id, payload)
             if accepted:
-                self.connector_statuses[int(payload['connector_id'])] = str(payload['status'])
+                self.connector_statuses[connector] = str(payload["status"])
+                if payload.get("error_code") == "NoError":
+                    self.connector_status_observed_at[connector] = time.monotonic()
             else:
                 LOGGER.info(
                     "ignored status %s connector %s",
