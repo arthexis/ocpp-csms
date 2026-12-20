@@ -20,12 +20,15 @@ python -m pytest tests --ignore=tests/ocpp_discover --ignore=tests/ansible
 python -m pytest tests/ocpp_discover
 ```
 
-CI runs those suites on:
+Required PR CI runs those suites on the deployed runtime families:
 
 ```text
 Debian 12 / Python 3.11 / ARM64   primary appliance target
-Debian 13 / Python 3.13 / ARM64   compatibility target
+Ubuntu 24.04 / Python 3.12        collector target
 ```
+
+The matrix is limited to the deployed runtime families. Package support metadata
+is unchanged.
 
 Tests cover current behavior, request validation, safety constraints, and machine-readable output contracts.
 
