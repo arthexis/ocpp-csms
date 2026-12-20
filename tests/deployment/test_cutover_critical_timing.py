@@ -1,4 +1,6 @@
 """Regression coverage for the measured CSMS charger interruption window."""
+import json
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -8,6 +10,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from ocpp_csms.install_cutover import (
     storage_preflight, verify_candidate_ready, verify_candidate_runtime_status, verify_handoff_storage,
@@ -72,7 +76,7 @@ def test_one_final_service_identity_gate_and_atomic_unit_publication_after_stop(
     assert stop < gate < publish < marker
     assert body[gate]["become_user"] == "{{ ocpp_csms_service_user }}"
     assert "storage-handoff-verify" in argv(body[gate])
-    assert "--expected-identity" in argv(body[gate])
+    assert any(arg.startswith("--expected-identity=") for arg in argv(body[gate]))
     assert not any("schema-verify" in argv(t) or action(t, "stat") for t in body[stop:marker])
     assert "Restart=always" in (CUTOVER.parents[1] / "templates/ocpp-csms.service.j2").read_text()
     shell = body[publish]["ansible.builtin.shell"]
@@ -80,6 +84,53 @@ def test_one_final_service_identity_gate_and_atomic_unit_publication_after_stop(
     assert _idx(tasks, "Preserve previous live systemd unit") < tasks.index(activation)
     assert "not (ocpp_csms_candidate_writer_may_have_started" in str(activation["rescue"][0])
     assert _idx(activation["rescue"], "Restore previous systemd unit before candidate start") > 0
+
+
+
+def test_storage_identity_argv_roundtrip_through_ansible(tmp_path):
+    """Exercise the production task argv on disposable storage, not the live service.
+
+    Ansible core 2.14 can turn a bare rendered JSON argument into a Python
+    dictionary and then stringify it with single quotes. The flagged token
+    must survive the real command module unchanged through both tasks.
+    """
+    ansible = shutil.which("ansible-playbook")
+    if ansible is None:
+        pytest.skip("requires Ansible; Debian CSMS CI installs core 2.14.18")
+
+    root = tmp_path / "schema"
+    create_current_schema(root)
+    archives = root / "transactions"
+    archives.mkdir()
+    tasks = _tasks()
+    preflight = tasks[_idx(tasks, "Preflight selected storage as systemd service user")]
+    body = _activation(tasks)["block"]
+    gate = body[_idx(body, "Verify selected storage as systemd service user")]
+
+    # Keep the actual command, arguments and register; strip only the role's
+    # activation predicate and privilege escalation for this isolated DB.
+    selected = [
+        {key: value for key, value in task.items() if key not in ("become", "become_user", "when")}
+        for task in (preflight, gate)
+    ]
+    playbook = tmp_path / "storage-roundtrip.yml"
+    playbook.write_text(json.dumps([{
+        "hosts": "localhost",
+        "gather_facts": False,
+        "vars": {
+            "ocpp_csms_release_venv": str(Path(sys.executable).parent.parent),
+            "ocpp_csms_service_data_dir": str(root),
+            "ocpp_csms_database_path": str(root / "ocpp-csms.sqlite3"),
+            "ocpp_csms_transactions_dir": str(archives),
+            "ansible_python_interpreter": sys.executable,
+        },
+        "tasks": selected,
+    }]))
+    result = subprocess.run(
+        [ansible, "-i", "localhost,", "-c", "local", str(playbook)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 class StorageHandoffTests(unittest.TestCase):
