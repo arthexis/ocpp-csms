@@ -132,3 +132,12 @@ def test_shared_receiver_check_and_probe_boundaries():
     assert '"ip", "-j", "neigh"' not in private
     assert private.index("Verify shared diagnostic receiver") < private.index("  rescue:")
     assert private.index("  rescue:") < private.index("Publish HTTPS configuration")
+
+
+def test_receiver_acl_and_systemd_user_share_canonical_owner():
+    receiver = (ROOT / "ansible/roles/ocpp_diagnostics_receiver/tasks/main.yml").read_text()
+    assert 'owner: "{{ ocpp_csms_service_user }}"' in receiver
+    assert 'u:{{ ocpp_csms_service_user }}:rwx,d:u:{{ ocpp_csms_service_user }}:rwx' in receiver
+    assert "User={{ ocpp_csms_service_user }}" in receiver
+    assert 'HOME={{ ocpp_csms_service_home }}' in receiver
+    assert "ansible_user_id" not in receiver
