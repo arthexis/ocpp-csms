@@ -19,11 +19,12 @@ ambiguous session proof or storage mismatch; see [recovery](recovery.md).
 
 ## OCPP Discover
 
-OCPP Discover is the resident network-adaptation companion for chargers whose configured plaintext OCPP endpoint cannot easily be changed.
+OCPP Discover is the network-adaptation tool for chargers whose configured plaintext OCPP endpoint cannot easily be changed. Resident mode remains the installation default until field qualification.
 
 The installed operator surface is:
 
 ```text
+ocpp-discover commission
 ocpp-discover status [--json]
 ocpp-discover diagnostics [--json]
 ocpp-discover dhcp-observe --interface IFACE [--seconds 15]
@@ -34,7 +35,66 @@ ocpp-discover service ...
 
 `status` is cheap and read-only. `diagnostics` compares the proven endpoint with persistent and live nftables state and may require root because Discover's durable state is root-owned.
 
-Normal appliance operation does not require manually running discovery. `service` is the resident systemd entry point.
+### On-demand lifecycle (opt-in pending field qualification)
+
+The existing resident lifecycle remains the default for unconfigured hosts. On
+a separately qualified appliance, select `ocpp_discover_lifecycle: on_demand`
+through the normal Ansible installer. Its root-owned lifecycle selection is
+recorded in `/etc/ocpp-discover/lifecycle-mode`; subsequent ordinary upgrades
+without an explicit override retain it. Set `ocpp_discover_lifecycle: resident`
+to restore the previous behavior. Do not downgrade to an older installer that
+does not understand the lifecycle setting. Select the mode only during an idle,
+authorized maintenance window.
+
+The existing systemd unit becomes disabled and inactive and has no restart
+policy. Explicitly commission or validate one endpoint using:
+
+```sh
+sudo ocpp-discover commission
+sudo journalctl -u ocpp-discover.service -n 25 --no-pager
+ocpp-discover status --json
+sudo ocpp-discover diagnostics --json
+```
+
+The command invokes the installed **one-shot** unit, which uses its
+Ansible-selected interface, scope, listener and active CSMS database. The
+output is a structured `discovered`, `direct`, `persistent`, `deferred`
+or error outcome in the journal. No evidence is a deferred result (process
+exit 3), not a failure of CSMS and not proof of a commissioned charger.
+Re-run when a genuine charger reconnect can be observed. Wired and explicit
+direct-pair commissioning retain the modern fresh session proof. Generic
+on-demand commissioning accepts repeated supported plaintext SYNs only; an
+unresolved ARP endpoint requires an explicit direct-pair rather than the
+legacy unlabelled /32 bootstrap. Existing non-wired redirects are validated
+without automatic retargeting. Explicit recovery of ambiguous/changed
+endpoints requires operator review or a return to resident mode.
+
+A boot-only `ocpp-discover-restore.service` restores previously proven
+address journals, never listens for first-contact traffic or installs a new
+redirect. The OS loads the existing nftables fragment independently. DHCP
+remains an independently controlled service. Legacy runtime aliases,
+duplicate/mismatched live rules, or unproven journals block migration and
+require review; never remove the Discover receipt to retire the daemon.
+
+Do not run commissioning or its internal Python entry point concurrently
+with a deployment, network change or another recovery operation. The
+installer refuses a running one-shot during a writer handoff. The normal
+operator command is managed by systemd; `service` is reserved for the
+resident lifecycle. The physical reboot and reconnection qualification in
+#422 is still required before changing the default.
+
+#### Commissioning checklist
+
+- Identify dedicated or shared topology, wired interface, address/DHCP owner,
+  conflicts and return route; record the original endpoint and protocol.
+- Check CSMS active schema, connector/transaction state and management health.
+- Require a fresh WebSocket and session-linked inbound OCPP proof for a new
+  adaptation. Verify the live rule and saved receipt/fragment; distinguish
+  direct connections that need no redirect.
+- Confirm actual original ingress destination, successful new sessions,
+  Heartbeats and Reports replication. During P2 qualification, test reboot
+  with Discover disabled and verify Watchtower remains reachable. Restore the
+  original lifecycle if evidence is missing.
 
 ### Discover truth model
 

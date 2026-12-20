@@ -1,5 +1,11 @@
 # Discover on shared and routed Ethernet
 
+For a qualified on-demand satellite, use the same wired profile and select
+`ocpp_discover_lifecycle: on_demand` through Ansible. `sudo ocpp-discover commission`
+uses the same scoped session proof for one attempt, then exits; no evidence
+defers instead of running a resident retry loop. See [lifecycle and commissioning](discover.md#on-demand-lifecycle-opt-in-pending-field-qualification).
+The default remains resident pending #422 qualification.
+
 Enable wired discovery on a satellite with ordinary Ethernet DHCP or static
 addressing. The automatic profile observes incoming traffic to assigned IPv4
 addresses on the configured wired interface. It learns the peer, destination,

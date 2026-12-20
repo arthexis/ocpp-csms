@@ -13,7 +13,8 @@ DEFAULT_SERVICE = "ocpp-discover.service"
 
 def _systemctl_state(service: str, action: str) -> str:
     result = subprocess.run(
-        ["systemctl", action, service],
+        (["systemctl", "show", service, "-p", "Type", "--value"]
+         if action == "type" else ["systemctl", action, service]),
         text=True,
         capture_output=True,
         check=False,
@@ -31,9 +32,16 @@ def status_report(
 ) -> dict[str, object]:
     """Return cheap, read-only appliance status without requiring durable-state access."""
     path = handoff.discovered_path(persistent_dir)
+    active = _systemctl_state(service, "is-active")
+    enabled = _systemctl_state(service, "is-enabled")
+    unit_type = _systemctl_state(service, "type")
+    mode = "on_demand" if unit_type == "oneshot" else "resident" if unit_type == "simple" else "unknown"
     return {
-        "service": _systemctl_state(service, "is-active"),
-        "enabled": _systemctl_state(service, "is-enabled"),
+        "service": active,
+        "enabled": enabled,
+        "lifecycle": mode,
+        "resident_expected": mode == "resident" and enabled == "enabled",
+        "intentional_inactivity": mode == "on_demand" and active == "inactive",
         "persistent_adaptation": "present" if path.exists() else "absent",
         "persistent_path": str(path),
     }
@@ -88,6 +96,8 @@ def _print_report(report: dict[str, object], *, as_json: bool) -> None:
     labels = {
         "service": "Service",
         "enabled": "Enabled",
+        "lifecycle": "Lifecycle",
+
         "persistent_adaptation": "Persistent adaptation",
         "interface": "Interface",
         "source_ip": "Source",

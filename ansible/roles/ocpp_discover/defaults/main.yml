@@ -36,3 +36,7 @@ ocpp_discover_duplicate_recovery: []
 # May be reached through a routed or shared Ethernet segment.
 ocpp_discover_wired_scope: []
 ocpp_discover_wired_auto: false
+
+# Empty means keep the last operator-selected lifecycle (resident on first install).
+ocpp_discover_lifecycle: ""
+ocpp_discover_lifecycle_path: /etc/ocpp-discover/lifecycle-mode

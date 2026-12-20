@@ -261,7 +261,7 @@ def _promote_persistent_adaptation(
         persist_discovered(persistent_state_dir, receipt)
         if activate is not None:
             activate(receipt)
-    except Exception:
+    except BaseException:
         state_path.unlink(missing_ok=True)
         if previous_ruleset is None:
             persistence.remove_ruleset(**ruleset_args)
