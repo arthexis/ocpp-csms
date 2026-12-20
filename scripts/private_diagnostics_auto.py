@@ -11,7 +11,7 @@ import ipaddress
 import json
 import subprocess
 
-from private_diagnostics_target import discover
+from private_diagnostics_target import default_storage_root, discover
 
 
 def unique_eth0_peer() -> str:
@@ -44,10 +44,12 @@ def unique_eth0_peer() -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True)
+    parser.add_argument("--service", default="ocpp-csms.service")
+    parser.add_argument("--storage-root", default=default_storage_root())
     args = parser.parse_args()
     try:
         peer = unique_eth0_peer()
-        print(json.dumps(discover(args.cli, peer), sort_keys=True))
+        print(json.dumps(discover(args.cli, peer, storage_root=args.storage_root, service=args.service), sort_keys=True))
     except (ValueError, KeyError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         parser.error(f"private diagnostics not ready: {exc}")
 

@@ -315,7 +315,7 @@ dispatch() {
     # Prune requires neither Ansible nor APT, but always the same owner lock.
     if [ "$mode" = prune ]; then
         exec python3 "$ROOT/scripts/release_prune.py" --owner csms \
-            --root "$HOME/.local/share/ocpp-csms" --cli /usr/local/bin/ocpp-csms \
+            --root "${lock_path%/.local/state/ocpp-csms/deploy.lock}/.local/share/ocpp-csms" --cli /usr/local/bin/ocpp-csms \
             "$prune_mode" ${prune_json:+"$prune_json"}
     fi
     command -v ansible-playbook >/dev/null 2>&1 || {

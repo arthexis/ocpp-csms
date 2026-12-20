@@ -121,3 +121,23 @@ def test_no_probe_is_not_accepted_with_explicit_diagnostics(owner_lock_env):
     )
     assert result.returncode == 2
     assert "Use --diagnostics" in result.stderr
+
+def test_shared_receiver_check_and_probe_boundaries():
+    install = (ROOT / "ansible/playbooks/install.yml").read_text()
+    private = (ROOT / "ansible/tasks/private-diagnostics.yml").read_text()
+    verify = (ROOT / "ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml").read_text()
+    assert "ocpp_diagnostics_receiver_verify_protocol: false" in install
+    assert "ocpp_diagnostics_receiver_verify_protocol | default(true) | bool" in verify
+    assert "private_diagnostics_auto.py" in private
+    assert '"ip", "-j", "neigh"' not in private
+    assert private.index("Verify shared diagnostic receiver") < private.index("  rescue:")
+    assert private.index("  rescue:") < private.index("Publish HTTPS configuration")
+
+
+def test_receiver_acl_and_systemd_user_share_canonical_owner():
+    receiver = (ROOT / "ansible/roles/ocpp_diagnostics_receiver/tasks/main.yml").read_text()
+    assert 'owner: "{{ ocpp_csms_service_user }}"' in receiver
+    assert 'u:{{ ocpp_csms_service_user }}:rwx,d:u:{{ ocpp_csms_service_user }}:rwx' in receiver
+    assert "User={{ ocpp_csms_service_user }}" in receiver
+    assert 'HOME={{ ocpp_csms_service_home }}' in receiver
+    assert "ansible_user_id" not in receiver

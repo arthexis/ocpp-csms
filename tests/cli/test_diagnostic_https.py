@@ -82,7 +82,9 @@ def test_diagnostics_private_deployment_has_no_public_proxy():
     from pathlib import Path
     playbook = Path("ansible/tasks/private-diagnostics.yml").read_text()
     nginx = Path("ansible/templates/private-diagnostics-nginx.conf.j2").read_text()
-    assert "expected exactly one charger on eth0" in playbook
+    helper = Path("scripts/private_diagnostics_auto.py").read_text()
+    assert "private_diagnostics_auto.py" in playbook
+    assert "expected exactly one charger on eth0" in helper
     assert "listen {{ diag_ip }}:{{ diag_port_num }} ssl;" in nginx
     assert "allow {{ diag_charger_ip }};" in nginx
     assert "location / { return 404; }" in nginx

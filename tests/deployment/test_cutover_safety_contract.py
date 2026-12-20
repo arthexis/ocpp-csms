@@ -10,26 +10,29 @@ ROLE = REPO_ROOT / "ansible/roles/ocpp_csms"
 
 
 def test_dependency_environment_is_scoped_to_immutable_release():
-    source = (ROLE / "defaults/main.yml").read_text()
-    key = source.split("ocpp_csms_dependency_key: >-", 1)[1].split(
-        "ocpp_csms_dependency_dir:", 1
-    )[0]
-    assert "ocpp_csms_release_id" in key, (
-        "cached dependency set can change under an old release"
-    )
-    location = source.split("ocpp_csms_dependency_dir:", 1)[1].splitlines()[0]
-    assert "ocpp_csms_release_dir" in location, (
-        "an orphaned external dependency venv would survive release pruning"
-    )
+    defaults = (ROLE / "defaults/main.yml").read_text()
+    build = (ROLE / "tasks/release_build.yml").read_text()
+    prepare = (ROLE / "tasks/release_prepare.yml").read_text()
+    assert 'ocpp_csms_release_venv: "{{ ocpp_csms_release_dir }}/venv"' in defaults
+    assert "ocpp_csms_dependency_venv" not in defaults + build
+    assert 'virtualenv: "{{ ocpp_csms_release_venv }}"' in build
+    assert "ocpp_csms_dependencies.pth" not in build
+    assert "runtime distribution outside immutable release" in prepare
+    assert "build-system" in build and "pyproject.toml" in build
+    assert "ocpp_csms_runtime_requirements" not in defaults
 
 
 def test_installation_checks_wheel_requirements_before_cutover():
-    source = (ROLE / "tasks/main.yml").read_text()
-    checked = source.split("- name: Install OCPP CSMS application wheel", 1)[1]
-    checked = checked.split("- name: Perform controlled OCPP CSMS handoff", 1)[0]
-    assert "- -m\n      - pip\n      - check" in checked, (
-        "--no-deps wheel may activate with incompatible requirements"
-    )
+    build = (ROLE / "tasks/release_build.yml").read_text()
+    prepare = (ROLE / "tasks/release_prepare.yml").read_text()
+    main = (ROLE / "tasks/main.yml").read_text()
+    install = build.split("- name: Install OCPP CSMS application wheel", 1)[1]
+    assert "--no-deps" not in install
+    assert prepare.index("Build missing immutable release") < prepare.index(
+        "Verify release wheel dependency compatibility")
+    assert "- -m\n      - pip\n      - check" in prepare
+    assert main.index("import_tasks: release_prepare.yml") < main.index(
+        "Perform controlled OCPP CSMS handoff")
 
 
 def test_any_candidate_writer_start_blocks_automatic_rollback():

@@ -1,0 +1,39 @@
+---
+# Read the actual unprivileged account, never a sudo/SSH HOME or USER.
+- name: Resolve authoritative appliance deployment account
+  become: false
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -I
+      - -c
+      - |
+        import grp
+        import json
+        import os
+        import pwd
+        from pathlib import Path
+
+        uid = os.geteuid()
+        account = pwd.getpwuid(uid)
+        home = Path(account.pw_dir)
+        if uid == 0 or not home.is_absolute() or not home.is_dir() or home == Path("/") or home.resolve(strict=True) != home:
+            raise SystemExit("expected a non-root appliance account with an absolute home")
+        print(json.dumps({"user": account.pw_name,
+                          "group": grp.getgrgid(os.getegid()).gr_name,
+                          "home": account.pw_dir}))
+  register: ocpp_csms_account
+  changed_when: false
+  check_mode: false
+
+- name: Record canonical deployment identity
+  ansible.builtin.set_fact:
+    ocpp_csms_service_user: "{{ (ocpp_csms_account.stdout | from_json).user }}"
+    ocpp_csms_service_group: "{{ (ocpp_csms_account.stdout | from_json).group }}"
+    ocpp_csms_service_home: "{{ (ocpp_csms_account.stdout | from_json).home }}"
+
+- name: Require application-owned persistent configuration location
+  ansible.builtin.assert:
+    that:
+      - ocpp_csms_config_dir == '/etc/ocpp-csms'
+    fail_msg: The application reads its persistent configuration from /etc/ocpp-csms.

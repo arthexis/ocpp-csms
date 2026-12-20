@@ -1,8 +1,15 @@
 ---
+- name: Resolve shared CSMS deployment context
+  ansible.builtin.include_role:
+    name: ocpp_csms
+    tasks_from: identity
+    public: true
+
 - name: Validate OCPP Discover host integration
   ansible.builtin.assert:
     that:
       - ansible_facts.os_family == 'Debian'
+      - ocpp_discover_prefix == ocpp_csms_prefix
       - ocpp_discover_interface | length > 0
       - ocpp_discover_wired_scope is sequence and ocpp_discover_wired_scope is not string and ocpp_discover_wired_scope is not mapping
       - ocpp_discover_wired_scope | length in [0, 3]
@@ -109,6 +116,8 @@
       - "{{ ocpp_discover_python }}"
       - -m
       - ocpp_discover.storage_contract
+      - --service
+      - "{{ ocpp_csms_service_name }}"
       - --data-dir
       - "{{ ocpp_discover_data_dir }}"
   changed_when: false

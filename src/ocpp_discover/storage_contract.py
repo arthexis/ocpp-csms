@@ -53,13 +53,14 @@ def validate_storage(data_dir: str | Path, pid: int, *, proc_root: Path = Path("
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate Discover against the live CSMS storage.")
     parser.add_argument("--data-dir", required=True)
+    parser.add_argument("--service", default="ocpp-csms.service")
     parser.add_argument("--wait-seconds", type=int, choices=range(31), default=0)
     args = parser.parse_args(argv)
     deadline = time.monotonic() + args.wait_seconds
     while True:
         try:
             result = subprocess.run(
-                ["systemctl", "show", "ocpp-csms.service", "-p", "MainPID", "--value"],
+                ["systemctl", "show", args.service, "-p", "MainPID", "--value"],
                 capture_output=True, text=True, check=True, timeout=5,
             )
             validate_storage(args.data_dir, int(result.stdout.strip()))

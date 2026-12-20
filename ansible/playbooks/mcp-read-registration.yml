@@ -4,17 +4,17 @@
   connection: local
   gather_facts: true
   vars:
-    mcp_current: "{{ ansible_facts.env.HOME }}/.local/share/ocpp-csms/current"
-    mcp_release: "{{ ansible_facts.env.HOME }}/.local/share/ocpp-csms/releases/{{ mcp_revision[:12] }}"
-    mcp_storage_root: "{{ ansible_facts.env.HOME }}/ocpp-csms-data"
-    mcp_service: ocpp-csms.service
+    mcp_current: "{{ ocpp_csms_current_link }}"
+    mcp_release: "{{ ocpp_csms_releases_dir }}/{{ mcp_revision[:12] }}"
+    mcp_storage_root: "{{ ocpp_csms_data_dir }}"
+    mcp_service: "{{ ocpp_csms_service_name }}"
     mcp_executable: "{{ mcp_release }}/venv/bin/ocpp-csms-mcp"
-    mcp_registry: /etc/gway-mcp-providers
-    mcp_manifest: /etc/gway-mcp-providers/ocpp.json
-    mcp_policy: /etc/ocpp-csms-mcp-policy.json
+    mcp_registry: "{{ ocpp_csms_mcp_manifest_dir }}"
+    mcp_manifest: "{{ ocpp_csms_mcp_manifest_path }}"
+    mcp_policy: "{{ ocpp_csms_mcp_policy_path }}"
     mcp_read_policy: {enabled: true, execute: false}
     mcp_disabled_policy: {enabled: false, execute: false}
-    mcp_writer_fingerprint: [systemctl, show, ocpp-csms.service, -p, MainPID, -p, ExecMainStartTimestampMonotonic]
+    mcp_writer_fingerprint: [systemctl, show, "{{ mcp_service }}", -p, MainPID, -p, ExecMainStartTimestampMonotonic]
 
   tasks:
     - name: Require explicit local target and independently verified active artifact
@@ -28,6 +28,12 @@
           - mcp_provider_sha256 is match('^[a-f0-9]{64}$')
           - mcp_apply is boolean
       no_log: true
+
+    - name: Resolve shared CSMS deployment context
+      ansible.builtin.include_role:
+        name: ocpp_csms
+        tasks_from: identity
+        public: true
 
     - name: Check that the active pointer selects the expected immutable release
       ansible.builtin.command:

@@ -24,6 +24,9 @@
       Use Ansible become for privileged host changes instead of running the
       playbook itself as root.
 
+- name: Resolve deployment identity before inspecting storage
+  ansible.builtin.import_tasks: identity.yml
+
 # Read the candidate declaration on the controller; the target may not have
 # a checkout yet. Run the same dependency-free live-writer authority used by
 # storage_plan on the target, before any package or release mutation.

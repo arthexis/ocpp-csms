@@ -6,6 +6,7 @@ installing it, and execute only its read-only ExecStartPre. No network changes.
 from __future__ import annotations
 
 import os
+import pwd
 from pathlib import Path
 import shlex
 import subprocess
@@ -41,10 +42,16 @@ def render_unit(selected: Path, lifecycle: str) -> str:
         raise AssertionError("Discover default is no longer selected by CSMS")
     jinja = Environment(undefined=StrictUndefined)
     jinja.filters["mandatory"] = lambda value: value
-    ctx = {"ansible_env": {"HOME": str(Path.home())},
+    ctx = {"ocpp_csms_service_home": pwd.getpwuid(os.geteuid()).pw_dir,
            "ocpp_csms_service_data_dir": str(selected),
            "ocpp_discover_effective_lifecycle": lifecycle,
            "ocpp_csms_release_id": (Path.home() / ".local/share/ocpp-csms/current").resolve(strict=True).name}
+    # Render the actual shared CSMS path declarations before Discover's aliases.
+    csms = yaml.safe_load((REPO / "ansible/roles/ocpp_csms/defaults/main.yml").read_text())
+    for name in ("ocpp_csms_prefix", "ocpp_csms_current_link",
+                 "ocpp_csms_runtime_python", "ocpp_csms_candidate_dir",
+                 "ocpp_csms_service_name"):
+        ctx[name] = jinja.from_string(csms[name]).render(ctx)
     for name, value in defaults.items():
         ctx[name] = jinja.from_string(value).render(ctx) if isinstance(value, str) else value
     # A separate CI-only Ansible playbook targets an unaddressed dummy, never

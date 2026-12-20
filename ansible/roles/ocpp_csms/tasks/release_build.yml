@@ -1,0 +1,142 @@
+---
+# Use the package declaration rather than a second requirements list.
+- name: Read wheel build requirements from controller project metadata
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -I
+      - -c
+      - |
+        import json
+        import sys
+        import tomllib
+        from pathlib import Path
+
+        with Path(sys.argv[1]).open("rb") as stream:
+            build = tomllib.load(stream)["build-system"]
+        requirements = build["requires"]
+        if not isinstance(requirements, list) or not requirements or not all(isinstance(r, str) and r.strip() for r in requirements):
+            raise SystemExit("invalid build-system.requires")
+        print(json.dumps(requirements))
+      - "{{ ocpp_csms_controller_source_dir }}/pyproject.toml"
+  delegate_to: localhost
+  register: ocpp_csms_build_metadata
+  changed_when: false
+
+- name: Select build requirements from package metadata
+  ansible.builtin.set_fact:
+    ocpp_csms_build_requirements: "{{ ocpp_csms_build_metadata.stdout | from_json }}"
+
+- name: Create immutable release directory
+  ansible.builtin.file:
+    path: "{{ ocpp_csms_release_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Create release Python virtual environment
+  ansible.builtin.command:
+    argv: [python3, -m, venv, "{{ ocpp_csms_release_venv }}"]
+    creates: "{{ ocpp_csms_release_venv }}/bin/python"
+
+- name: Use current checkout as install source for local execution
+  ansible.builtin.set_fact:
+    ocpp_csms_install_source: "{{ ocpp_csms_controller_source_dir }}"
+  when: (ansible_connection | default('ssh')) == 'local'
+
+- name: Create remote release source directory
+  ansible.builtin.file:
+    path: "{{ ocpp_csms_release_source_dir }}"
+    state: directory
+    mode: "0755"
+  when: (ansible_connection | default('ssh')) != 'local'
+
+- name: Copy remote package metadata
+  ansible.builtin.copy:
+    src: "{{ ocpp_csms_controller_source_dir }}/{{ item }}"
+    dest: "{{ ocpp_csms_release_source_dir }}/{{ item }}"
+    mode: "0644"
+  loop:
+    - pyproject.toml
+    - README.md
+  when: (ansible_connection | default('ssh')) != 'local'
+
+- name: Copy remote Python package source
+  ansible.builtin.copy:
+    src: "{{ ocpp_csms_controller_source_dir }}/src/"
+    dest: "{{ ocpp_csms_release_source_dir }}/src/"
+    mode: preserve
+  when: (ansible_connection | default('ssh')) != 'local'
+
+- name: Use release source as install source for remote execution
+  ansible.builtin.set_fact:
+    ocpp_csms_install_source: "{{ ocpp_csms_release_source_dir }}"
+  when: (ansible_connection | default('ssh')) != 'local'
+
+# Build tools are converged from the actual venv, not from a completion marker.
+# A missing interpreter is repaired before pip reconciles required packages.
+- name: Create reusable build environment directory
+  ansible.builtin.file:
+    path: "{{ ocpp_csms_build_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Create reusable build virtual environment
+  ansible.builtin.command:
+    argv: [python3, -m, venv, "{{ ocpp_csms_build_venv }}"]
+    creates: "{{ ocpp_csms_build_venv }}/bin/python"
+
+- name: Converge reusable build requirements
+  ansible.builtin.pip:
+    name: "{{ ocpp_csms_build_requirements }}"
+    virtualenv: "{{ ocpp_csms_build_venv }}"
+    umask: "0022"
+
+- name: Verify reusable build environment can build wheels
+  ansible.builtin.command:
+    argv:
+      - "{{ ocpp_csms_build_venv }}/bin/python"
+      - -c
+      - "from setuptools import build_meta; assert callable(build_meta.build_wheel)"
+  changed_when: false
+
+- name: Create release wheel directory
+  ansible.builtin.file:
+    path: "{{ ocpp_csms_release_wheels_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Build OCPP CSMS application wheel
+  ansible.builtin.command:
+    argv:
+      - "{{ ocpp_csms_build_venv }}/bin/python"
+      - -m
+      - pip
+      - wheel
+      - --no-deps
+      - --no-build-isolation
+      - --wheel-dir
+      - "{{ ocpp_csms_release_wheels_dir }}"
+      - "{{ ocpp_csms_install_source }}"
+  changed_when: true
+
+- name: Find built OCPP CSMS application wheel
+  ansible.builtin.find:
+    paths: "{{ ocpp_csms_release_wheels_dir }}"
+    patterns: "ocpp_csms-*.whl"
+    file_type: file
+  register: ocpp_csms_built_application_wheels
+
+- name: Validate built OCPP CSMS application wheel
+  ansible.builtin.assert:
+    that:
+      - ocpp_csms_built_application_wheels.matched | int == 1
+    fail_msg: >-
+      Expected exactly one built OCPP CSMS application wheel for the release.
+
+# Installing the wheel resolves its Requires-Dist metadata in the same venv.
+# Dev extras are never installed by this path.
+- name: Install OCPP CSMS application wheel into immutable release
+  ansible.builtin.pip:
+    name: "{{ ocpp_csms_built_application_wheels.files[0].path }}"
+    virtualenv: "{{ ocpp_csms_release_venv }}"
+    umask: "0022"

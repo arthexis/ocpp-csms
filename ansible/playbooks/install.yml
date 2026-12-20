@@ -8,6 +8,7 @@
       ansible.builtin.include_role:
         name: ocpp_csms
         tasks_from: preflight
+        public: true
 
     - name: Detect eth0 interface
       ansible.builtin.stat:
@@ -76,6 +77,15 @@
           become: true
       when: not (ocpp_csms_stage_only | default(false) | bool)
 
+    - name: Verify shared diagnostic receiver
+      ansible.builtin.include_role:
+        name: ocpp_diagnostics_receiver
+        tasks_from: verify
+      vars:
+        # Normal bootstrap must not activate the receiver or probe the charger.
+        ocpp_diagnostics_receiver_verify_protocol: false
+      when: not (ocpp_csms_stage_only | default(false) | bool)
+
     # Offline bootstrap must not fail or create an unverified ingress.
     - name: Check whether a charger-reachable private endpoint is available
       ansible.builtin.command:
@@ -83,7 +93,11 @@
           - python3
           - "{{ playbook_dir }}/../../scripts/private_diagnostics_auto.py"
           - --cli
-          - "{{ ansible_env.HOME }}/.local/share/ocpp-csms/current/venv/bin/ocpp-csms"
+          - "{{ ocpp_csms_runtime_command }}"
+          - --service
+          - "{{ ocpp_csms_service_name }}"
+          - --storage-root
+          - "{{ ocpp_csms_data_dir }}"
       register: ocpp_private_diag_ready
       changed_when: false
       failed_when: false
@@ -100,9 +114,7 @@
       vars:
         diag_auto: true
         diag_auto_target: "{{ ocpp_private_diag_ready.stdout | from_json }}"
-        diag_operator: "{{ ansible_user_id }}"
-        diag_home: "{{ ansible_env.HOME }}"
-        diag_dir: /etc/ocpp-csms/diagnostics-private
+        diag_dir: "{{ ocpp_csms_config_dir }}/diagnostics-private"
         diag_site: /etc/nginx/conf.d/ocpp-csms-private-diagnostics.conf
         diag_cert_path: "{{ diag_dir }}/{{ diag_ip }}.cert.pem"
         diag_key_path: "{{ diag_dir }}/{{ diag_ip }}.key.pem"
