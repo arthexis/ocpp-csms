@@ -19,7 +19,7 @@ ambiguous session proof or storage mismatch; see [recovery](recovery.md).
 
 ## OCPP Discover
 
-OCPP Discover is the network-adaptation tool for chargers whose configured plaintext OCPP endpoint cannot easily be changed. Resident mode remains the installation default until field qualification.
+OCPP Discover is the network-adaptation tool for chargers whose configured plaintext OCPP endpoint cannot easily be changed. Fresh installations default to the finite on-demand lifecycle; existing installations retain their recorded policy.
 
 The installed operator surface is:
 
@@ -35,16 +35,24 @@ ocpp-discover service ...
 
 `status` is cheap and read-only. `diagnostics` compares the proven endpoint with persistent and live nftables state and may require root because Discover's durable state is root-owned.
 
-### On-demand lifecycle (opt-in pending field qualification)
+### On-demand lifecycle (default for new installations)
 
-The existing resident lifecycle remains the default for unconfigured hosts. On
-a separately qualified appliance, select `ocpp_discover_lifecycle: on_demand`
-through the normal Ansible installer. Its root-owned lifecycle selection is
-recorded in `/etc/ocpp-discover/lifecycle-mode`; subsequent ordinary upgrades
-without an explicit override retain it. Set `ocpp_discover_lifecycle: resident`
-to restore the previous behavior. Do not downgrade to an older installer that
-does not understand the lifecycle setting. Select the mode only during an idle,
-authorized maintenance window.
+The default is `on_demand` for a new Discover installation with no existing
+unit, state directories or recorded lifecycle. Installation does not start
+commissioning automatically. For an existing installation:
+
+- An explicit `ocpp_discover_lifecycle` override takes precedence.
+- Otherwise retain the root-owned selection in `/etc/ocpp-discover/lifecycle-mode`.
+- If the marker is missing but a Discover unit or state directory already
+  exists, retain `resident` conservatively; do not retire a legacy daemon
+  automatically. Qualify that appliance before selecting `on_demand`.
+
+On a separately qualified appliance, select `ocpp_discover_lifecycle: on_demand`
+through the normal Ansible installer; subsequent upgrades retain that choice.
+Set `ocpp_discover_lifecycle: resident` to restore the previous behavior.
+Do not downgrade to an older installer that does not understand the lifecycle
+setting. Switch an existing appliance only during an idle, authorized
+maintenance window.
 
 The existing systemd unit becomes disabled and inactive and has no restart
 policy. Explicitly commission or validate one endpoint using:
@@ -80,8 +88,9 @@ Do not run commissioning or its internal Python entry point concurrently
 with a deployment, network change or another recovery operation. The
 installer refuses a running one-shot before release convergence, including unchanged releases. The normal
 operator command is managed by systemd; `service` is reserved for the
-resident lifecycle. The physical reboot and reconnection qualification in
-#422 is still required before changing the default.
+resident lifecycle. The physical reboot and reconnection qualification on
+002 and 005 is documented in #422; other existing installations still require
+their own ownership and field review before an explicit migration.
 
 #### Commissioning checklist
 
@@ -128,7 +137,7 @@ service state on success or abort, and verify recovery. A reboot with
 Discover disabled is a separate authorized maintenance operation; verify
 the reboot's new boot ID, rule and required alias restoration, fresh
 OCPP proof and Reports/management health, then restore the initial policy.
-Do not switch the fleet default until physical acceptance is documented.
+Do not infer field acceptance for a different existing appliance from the qualified nodes.
 
 If an existing idle WebSocket survives the stop, an explicitly authorized
 operator can close **only that exact session** through the local CSMS Unix
