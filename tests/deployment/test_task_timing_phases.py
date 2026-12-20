@@ -14,7 +14,7 @@ CALLBACK = (
 )
 
 
-def test_handoff_phase_reporting_includes_systemd_handler_without_extra_tasks(monkeypatch):
+def test_handoff_phase_reporting_includes_combined_systemd_publication_without_extra_tasks(monkeypatch):
     output = []
 
     class StubBase:
@@ -46,15 +46,15 @@ def test_handoff_phase_reporting_includes_systemd_handler_without_extra_tasks(mo
             SimpleNamespace(_task=task, _result={"skipped": skipped})
         )
 
+    finished("Preflight selected storage as systemd service user", -2.0, 0.8)
+    finished("Stage root-owned systemd unit for atomic handoff", -1.0, 0.8)
     finished("Start critical handoff timer", 0.0, 0.1)
     finished("Stop existing OCPP CSMS service", 1.0, 0.4)
-    finished("Verify selected storage before service activation", 2.0, 0.2)
-    finished("Install live OCPP CSMS systemd unit", 3.0, 0.3)
-    finished("Reload systemd daemon", 4.0, 0.8, handler=True)
-    finished("Verify OCPP CSMS storage access as systemd service user", 5.0, 0.3)
+    finished("Verify selected storage as systemd service user", 2.0, 0.5)
+    finished("Install and reload live OCPP CSMS systemd unit", 3.0, 1.1)
     finished("Enable and start candidate OCPP CSMS service", 6.0, 0.6)
-    finished("Wait for OCPP CSMS listener", 7.0, 0.4)
-    finished("Verify candidate OCPP CSMS application status", 8.0, 0.2)
+    finished("Verify candidate OCPP CSMS listener and application status", 7.0, 0.6)
+    finished("Reload systemd daemon", 8.0, 0.8, handler=True)
 
     assert "TIMING HANDOFF PHASE [stop] 0.40s" in output
     assert "TIMING HANDOFF PHASE [storage] 0.50s" in output
@@ -90,9 +90,9 @@ def test_handoff_phases_ignore_skipped_stops_and_reset_between_attempts(monkeypa
 
     step("Start critical handoff timer")
     step("Stop existing OCPP CSMS service", skipped=True)
-    step("Verify candidate OCPP CSMS application status")
+    step("Verify candidate OCPP CSMS listener and application status")
     assert not any("PHASE [stop]" in line for line in lines)
     step("Start critical handoff timer")
     step("Stop existing OCPP CSMS service")
-    step("Verify candidate OCPP CSMS application status")
+    step("Verify candidate OCPP CSMS listener and application status")
     assert sum("PHASE [stop]" in line for line in lines) == 1

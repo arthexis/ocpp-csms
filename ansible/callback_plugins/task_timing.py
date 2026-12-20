@@ -19,16 +19,11 @@ description:
 # (including systemd handler execution), not true network socket downtime.
 _HANDOFF_PHASES = {
     "Stop existing OCPP CSMS service": "stop",
-    "Verify prepared storage handoff contract after service stop": "storage",
-    "Verify selected storage before service activation": "storage",
-    "Verify OCPP CSMS storage access as systemd service user": "storage",
+    "Verify selected storage as systemd service user": "storage",
     "Mark candidate writer as potentially started before service start": "storage",
-    "Install live OCPP CSMS systemd unit": "systemd",
-    "Reload systemd daemon": "systemd",
-    "Apply pending systemd daemon reload": "systemd",
+    "Install and reload live OCPP CSMS systemd unit": "systemd",
     "Enable and start candidate OCPP CSMS service": "startup",
-    "Wait for OCPP CSMS listener": "health",
-    "Verify candidate OCPP CSMS application status": "health",
+    "Verify candidate OCPP CSMS listener and application status": "health",
 }
 _HANDOFF_ORDER = ("stop", "storage", "systemd", "startup", "health")
 
@@ -49,8 +44,7 @@ class CallbackModule(CallbackBase):
         self._started[task._uuid] = time.monotonic()
 
     def v2_playbook_on_handler_task_start(self, task):
-        # Include daemon-reload handlers, otherwise the largest systemd
-        # cost in the cutover would be invisible to the phase report.
+        # Keep ordinary handler timing, including recovery daemon reloads.
         self._started[task._uuid] = time.monotonic()
 
     def _report(self, result):
@@ -73,7 +67,7 @@ class CallbackModule(CallbackBase):
         phase = _HANDOFF_PHASES.get(name)
         if phase:
             self._handoff_phases[phase] = self._handoff_phases.get(phase, 0.0) + elapsed
-        if name == "Verify candidate OCPP CSMS application status" and not result._result.get("failed"):
+        if name == "Verify candidate OCPP CSMS listener and application status" and not result._result.get("failed"):
             for group in _HANDOFF_ORDER:
                 if group in self._handoff_phases:
                     self._display.display(
