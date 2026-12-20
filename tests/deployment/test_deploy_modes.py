@@ -1,6 +1,11 @@
 """Exercise the real deploy shell with a disposable owner lock and fake Ansible."""
+import fcntl
+import json
 from pathlib import Path
+import shutil
 import subprocess
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,20 +15,112 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @pytest.fixture
 def dispatch(owner_lock_env, tmp_path):
-    # Never let a parser regression enter Ansible or touch this runner's host.
-    receipt = tmp_path / "argv"
+    # No real Ansible or service mutation, even on a parser regression.
+    receipt = tmp_path / "argv.jsonl"
     fake = owner_lock_env.binaries / "ansible-playbook"
-    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$DISPATCH_RECEIPT"\n')
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        "import fcntl, json, os, pathlib, signal, sys\n"
+        "with open(os.environ['TEST_OWNER_LOCK']) as stream:\n"
+        "    try:\n"
+        "        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "    except BlockingIOError:\n"
+        "        pass\n"
+        "    else:\n"
+        "        sys.exit(88)\n"
+        "receipt = pathlib.Path(os.environ['DISPATCH_RECEIPT'])\n"
+        "index = len(receipt.read_text().splitlines()) if receipt.exists() else 0\n"
+        "with receipt.open('a') as stream:\n"
+        "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "for arg in sys.argv[1:]:\n"
+        "    if arg.startswith('ocpp_csms_timing_file='):\n"
+        "        pathlib.Path(arg.split('=', 1)[1]).write_text(os.environ['DISPATCH_HANDOFF'])\n"
+        "if os.environ['DISPATCH_SIGNAL'] == '1':\n"
+        "    os.kill(os.getppid(), signal.SIGTERM)\n"
+        "statuses = json.loads(os.environ['DISPATCH_STATUSES'])\n"
+        "sys.exit(statuses[index] if index < len(statuses) else 89)\n"
+    )
     fake.chmod(0o755)
-    env = dict(owner_lock_env.env, DISPATCH_RECEIPT=str(receipt))
 
-    def run(*args):
+    # Exercise ordinary-install recovery in a fake host filesystem. Only
+    # literal /etc paths in the test copy are relocated; production has no
+    # test hook or environment override for exposure ownership.
+    host = tmp_path / "host"
+    host.mkdir()
+    copied = host / "deploy.sh"
+    copied.write_text((ROOT / "deploy.sh").read_text().replace("/etc/", f"{host}/etc/"))
+    helper = host / "src/ocpp_csms/owner_lock.py"
+    helper.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "src/ocpp_csms/owner_lock.py", helper)
+
+    # A minimal PATH for testing that pruning is independent of Ansible.
+    minimal = tmp_path / "prune-bin"
+    minimal.mkdir()
+    for name in ("dirname", "flock"):
+        (minimal / name).symlink_to(shutil.which(name))
+    for name in ("id", "python3"):
+        (minimal / name).symlink_to(owner_lock_env.binaries / name)
+    prune = host / "scripts/release_prune.py"
+    prune.parent.mkdir()
+    prune.write_text(
+        "import json, os, sys\n"
+        "assert os.fstat(9).st_ino == os.stat(os.environ['TEST_OWNER_LOCK']).st_ino\n"
+        "print(json.dumps(sys.argv[1:]))\n"
+    )
+
+    def run(*args, statuses=(0,), handoff="", signal_parent=False, isolated=False,
+            without_ansible=False):
+        receipt.unlink(missing_ok=True)
+        env = dict(owner_lock_env.env, DISPATCH_RECEIPT=str(receipt),
+                   DISPATCH_STATUSES=json.dumps(statuses), DISPATCH_HANDOFF=handoff,
+                   DISPATCH_SIGNAL="1" if signal_parent else "0")
+        if without_ansible:
+            env["PATH"] = str(minimal)
         result = subprocess.run(
-            ["sh", str(ROOT / "deploy.sh"), *args],
+            ["/bin/sh", str(copied if isolated else ROOT / "deploy.sh"), *args],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=10,
         )
-        return result, receipt.read_text().splitlines() if receipt.exists() else []
-    return run
+        calls = [json.loads(line) for line in receipt.read_text().splitlines()] if receipt.exists() else []
+        return result, calls
+
+    return SimpleNamespace(run=run, host=host, lock=owner_lock_env.lock)
+
+
+def playbook(call):
+    assert call[1:5] == ["-i", "localhost,", "-c", "local"]
+    return Path(call[0]).name
+
+
+def timing_path(call):
+    assert call[5] == "-e"
+    assert call[6].startswith("ocpp_csms_timing_file=")
+    return Path(call[6].split("=", 1)[1])
+
+
+def persist_exposure(host, hostname):
+    record = host / "etc/ocpp-csms/exposure.toml"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(f'hostname = "{hostname}"\n')
+
+
+def legacy_site(host, hostname, *, managed=True):
+    target = host / "etc/nginx/sites-available" / hostname
+    enabled = host / "etc/nginx/sites-enabled" / hostname
+    cert = host / "etc/letsencrypt/live" / hostname / "fullchain.pem"
+    for path in (target, enabled, cert):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        "# No plaintext OCPP: ACME challenge only.\n"
+        f"server_name {hostname};\n"
+        "root /var/www/ocpp-csms-acme;\n"
+        "proxy_set_header Sec-WebSocket-Protocol $http_sec_websocket_protocol;\n"
+        "proxy_pass http://127.0.0.1:9000;\n"
+    )
+    if managed:
+        enabled.symlink_to(target)
+    else:
+        enabled.write_text(target.read_text())
+    cert.touch()
 
 
 @pytest.mark.parametrize("option", [
@@ -32,10 +129,18 @@ def dispatch(owner_lock_env, tmp_path):
     ("--diagnostics-port=65535",),
 ])
 def test_diagnostics_port_dispatch(dispatch, option):
-    result, argv = dispatch("--diagnostics", *option)
+    result, calls = dispatch.run("--diagnostics", *option)
     assert result.returncode == 0, result.stderr
-    assert argv[0].endswith("/private-diagnostics.yml")
-    assert argv[-2:] == ["-e", f"diag_requested_port={option[-1].split('=')[-1]}"]
+    assert len(calls) == 1
+    assert playbook(calls[0]) == "private-diagnostics.yml"
+    assert calls[0][5:] == ["-e", f"diag_requested_port={option[-1].split('=')[-1]}"]
+
+
+def test_diagnostics_without_override_dispatches_only_private_playbook(dispatch):
+    result, calls = dispatch.run("--diagnostics")
+    assert result.returncode == 0, result.stderr
+    assert [playbook(call) for call in calls] == ["private-diagnostics.yml"]
+    assert calls[0][5:] == []
 
 
 @pytest.mark.parametrize("args", [
@@ -51,24 +156,173 @@ def test_diagnostics_port_dispatch(dispatch, option):
     ("--dev",),
     ("--stage-only", "--dev"),
     ("--expose", "example.test", "--dev"),
+    ("--expose=",),
+    ("--expose", ""),
+    ("--expose", "localhost"),
+    ("--expose", "invalid..test"),
+    ("--email=",),
+    ("--email", "operator@example.test"),
+    ("--no-certbot",),
+    ("--diagnostics", "--stage-only"),
+    ("--stage-only", "--diagnostics"),
+    ("--uninstall", "--diagnostics"),
+    ("--uninstall", "--expose=example.test"),
+    ("--uninstall", "--no-private-diag-probe"),
+    ("--uninstall", "--", "-e", "anything=true"),
+    ("--diagnostics", "--", "-e", "anything=true"),
+    ("--diagnostics", "--no-private-diag-probe"),
+    ("--prune", "--apply", "--dry-run"),
+    ("--prune", "--json", "--json"),
+    ("--mcp-read-only", "gway-001", "1" * 40, "2" * 64, ""),
 ])
 def test_incompatible_or_invalid_deploy_modes_do_not_dispatch(dispatch, args):
-    result, argv = dispatch(*args)
+    result, calls = dispatch.run(*args)
     assert result.returncode == 2, result.stderr
-    assert argv == []
+    assert calls == []
+    assert not dispatch.lock.exists(), "invalid CLI must not prepare the owner lock"
+    assert result.stderr
 
 
 def test_valid_explicit_exposure_dispatches_only_exposure_playbook(dispatch):
-    result, argv = dispatch("--expose", "example.test", "--no-certbot")
+    persist_exposure(dispatch.host, "invalid..test")
+    result, calls = dispatch.run("--expose", "example.test", "--no-certbot",
+                                 "--email=operator@example.test", isolated=True)
     assert result.returncode == 0, result.stderr
-    assert argv[0].endswith("/expose.yml")
-    assert "ocpp_csms_expose=example.test" in argv
-    assert "ocpp_csms_no_certbot=true" in argv
+    assert [playbook(call) for call in calls] == ["expose.yml"]
+    assert calls[0][7:] == ["-e", "ocpp_csms_no_certbot=true", "-e",
+                            "ocpp_csms_certbot_email=operator@example.test", "-e",
+                            "ocpp_csms_expose=example.test"]
+    assert not timing_path(calls[0]).exists()
 
 
 def test_stage_only_remains_available_without_development_mode(dispatch):
-    result, argv = dispatch("--stage-only", "--no-private-diag-probe")
+    persist_exposure(dispatch.host, "invalid..test")
+    tail = ["-e", '{"x":"value with spaces *"}', "--tags", "one,two", ""]
+    result, calls = dispatch.run("--stage-only", "--no-private-diag-probe", "--",
+                                 *tail, isolated=True)
     assert result.returncode == 0, result.stderr
-    assert argv[0].endswith("/install.yml")
-    assert "ocpp_csms_stage_only=true" in argv
-    assert "ocpp_csms_private_diag_probe=false" in argv
+    assert [playbook(call) for call in calls] == ["install.yml"]
+    assert calls[0][7:] == ["-e", "ocpp_csms_private_diag_probe=false",
+                            "-e", "ocpp_csms_stage_only=true", *tail]
+    assert not timing_path(calls[0]).exists()
+
+
+def test_uninstall_dispatches_only_uninstall_playbook(dispatch):
+    result, calls = dispatch.run("--uninstall")
+    assert result.returncode == 0, result.stderr
+    assert [playbook(call) for call in calls] == ["uninstall.yml"]
+    assert calls[0][5:] == []
+
+
+def test_plain_install_without_exposure_preserves_arguments(dispatch):
+    legacy_site(dispatch.host, "unowned.example.test", managed=False)
+    tail = ["automation.ini", "-e", "literal value ?*"]
+    result, calls = dispatch.run("--no-private-diag-probe", *tail, isolated=True)
+    assert result.returncode == 0, result.stderr
+    assert [playbook(call) for call in calls] == ["install.yml"]
+    assert calls[0][7:] == ["-e", "ocpp_csms_private_diag_probe=false", *tail]
+    assert "Reusing existing public exposure" not in result.stdout
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_install_refreshes_managed_exposure_only_after_success(dispatch, recorded):
+    legacy_site(dispatch.host, "legacy.example.test")
+    hostname = "persisted.example.test" if recorded else "legacy.example.test"
+    if recorded:
+        persist_exposure(dispatch.host, hostname)
+    tail = ["-e", '{"example": "preserved * value"}']
+    result, calls = dispatch.run("--no-private-diag-probe", "--", *tail,
+                                 statuses=(0, 0), handoff="13874", isolated=True)
+    assert result.returncode == 0, result.stderr
+    assert [playbook(call) for call in calls] == ["install.yml", "expose.yml"]
+    assert calls[1][5:] == ["-e", f"ocpp_csms_expose={hostname}",
+                            "-e", "ocpp_csms_private_diag_probe=false", *tail]
+    assert f"Reusing existing public exposure: {hostname}" in result.stdout
+    assert "OCPP critical handoff time: 13.874s" in result.stdout
+    assert not timing_path(calls[0]).exists()
+
+
+@pytest.mark.parametrize("failure", ["invalid_record", "multiple_sites"])
+def test_ambiguous_exposure_refuses_install_before_dispatch(dispatch, failure):
+    legacy_site(dispatch.host, "legacy.example.test")
+    if failure == "invalid_record":
+        persist_exposure(dispatch.host, "invalid..test")
+    else:
+        legacy_site(dispatch.host, "another.example.test")
+    result, calls = dispatch.run(isolated=True)
+    assert result.returncode == 2, result.stderr
+    assert calls == []
+    assert "exposure" in result.stderr or "Multiple managed CSMS nginx sites" in result.stderr
+
+
+@pytest.mark.parametrize("handoff,expected", [
+    ("", "n/a (no verified handoff)"),
+    ("malformed", "unavailable (invalid measurement)"),
+    ("9999999999999999999999", "unavailable (invalid measurement)"),
+    ("0008", "0.008s"),
+])
+def test_failed_install_preserves_exit_code_and_never_refreshes(dispatch, handoff, expected):
+    persist_exposure(dispatch.host, "example.test")
+    result, calls = dispatch.run(statuses=(7,), handoff=handoff, isolated=True)
+    assert result.returncode == 7, result.stderr
+    assert [playbook(call) for call in calls] == ["install.yml"]
+    assert expected in result.stdout
+    assert not timing_path(calls[0]).exists()
+
+
+def test_failed_refresh_reports_partial_success(dispatch):
+    persist_exposure(dispatch.host, "example.test")
+    result, calls = dispatch.run(statuses=(0, 7), isolated=True)
+    assert result.returncode == 1, result.stderr
+    assert [playbook(call) for call in calls] == ["install.yml", "expose.yml"]
+    assert "CSMS install succeeded, but nginx exposure refresh failed." in result.stderr
+
+
+def test_signal_during_install_does_not_refresh_exposure(dispatch):
+    persist_exposure(dispatch.host, "example.test")
+    result, calls = dispatch.run(signal_parent=True, isolated=True)
+    assert result.returncode == 143, result.stderr
+    assert [playbook(call) for call in calls] == ["install.yml"]
+    assert not timing_path(calls[0]).exists()
+
+
+@pytest.mark.parametrize("args", [
+    (), ("--stage-only",), ("--expose", "example.test"), ("--diagnostics",),
+    ("--uninstall",), ("--prune", "--dry-run"),
+    ("--mcp-read-only", "gway-001", "1" * 40, "2" * 64),
+])
+def test_all_modes_respect_held_owner_lock(dispatch, args):
+    dispatch.lock.parent.mkdir(parents=True)
+    dispatch.lock.touch(mode=0o600)
+    with dispatch.lock.open("r+") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        result, calls = dispatch.run(*args)
+    assert result.returncode == 3, result.stderr
+    assert calls == []
+    assert "holds the owner lock" in result.stderr
+
+
+@pytest.mark.parametrize("options,expected", [
+    ((), ["--dry-run"]),
+    (("--json",), ["--dry-run", "--json"]),
+    (("--apply", "--json"), ["--apply", "--json"]),
+])
+def test_prune_bypasses_ansible_and_inherits_canonical_lock(dispatch, options, expected):
+    result, calls = dispatch.run("--prune", *options, isolated=True, without_ansible=True)
+    assert result.returncode == 0, result.stderr
+    assert calls == []
+    argv = json.loads(result.stdout)
+    assert argv[:3] == ["--owner", "csms", "--root"]
+    assert argv[3].endswith("/.local/share/ocpp-csms")
+    assert argv[4:6] == ["--cli", "/usr/local/bin/ocpp-csms"]
+    assert argv[6:] == expected
+
+
+def test_install_requires_ansible_but_invalid_args_do_not(dispatch):
+    result, calls = dispatch.run("--stage-only", without_ansible=True)
+    assert result.returncode == 1
+    assert "Missing required command: ansible-playbook" in result.stderr
+    assert calls == []
+    result, calls = dispatch.run("--expose=", without_ansible=True)
+    assert result.returncode == 2
+    assert calls == []

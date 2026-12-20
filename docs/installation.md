@@ -24,6 +24,17 @@ listens on `0.0.0.0:9000`. Discover is installed whenever `eth0` exists,
 even without a connected charger. Discover redirects supported plaintext
 traffic; it does not terminate TLS.
 
+The deployment wrapper validates its own options before preparing the owner
+lock or invoking Ansible. Select exactly one primary operation: normal install,
+`--stage-only`, `--expose HOSTNAME`, `--diagnostics`, `--uninstall`, `--prune`,
+or `--mcp-read-only`. Use `--` to forward arguments unchanged to the install,
+stage or exposure playbook. Empty explicit hostnames/emails and incompatible
+modes are rejected rather than falling back to a normal install. Every valid
+operation retains the owner lock; a rejected invocation makes no host changes.
+The wrapper returns the primary playbook's exit status (or 2 for invalid
+arguments, 3 for a held owner lock). If installation succeeds but refreshing
+existing public exposure fails, it reports that partial success and returns 1.
+
 Diagnostics are a **default CSMS capability**. An ordinary
 `./deploy.sh` provisions the private Unix-socket receiver and secure
 archive directory on every host. On field nodes with one verified connected

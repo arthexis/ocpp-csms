@@ -45,11 +45,7 @@ def test_exposure_rollback_and_auth_gate():
     assert "mode == 'basic'" in tasks
 
 
-def test_install_expose_and_uninstall_are_independent():
-    shell = (ROOT / "deploy.sh").read_text()
-    assert 'playbook="$ROOT/ansible/playbooks/install.yml"' in shell
-    assert 'playbook="$ROOT/ansible/playbooks/expose.yml"' in shell
-    assert 'exec ansible-playbook "$ROOT/ansible/playbooks/uninstall.yml"' in shell
+def test_install_expose_and_uninstall_playbooks_exist():
     assert (ROOT / "ansible/playbooks/install.yml").exists()
     assert (ROOT / "ansible/playbooks/expose.yml").exists()
     assert (ROOT / "ansible/playbooks/uninstall.yml").exists()
@@ -85,10 +81,3 @@ def test_expose_checks_socket_activation_before_success():
     assert "HTTP/1.1 405 " in smoke_check
     assert "Reload restored nginx configuration" in rollback
 
-
-def test_normal_deployment_refreshes_existing_exposure():
-    shell = (ROOT / "deploy.sh").read_text()
-    assert "recovered_expose=$(configured_exposure)" in shell
-    assert 'if [ "$status" -eq 0 ] && [ -n "$recovered_expose" ]; then' in shell
-    assert 'ansible/playbooks/expose.yml" -i localhost, -c local' in shell
-    assert "nginx exposure refresh failed" in shell
