@@ -59,6 +59,11 @@ class SessionCommands:
         id_tag: str,
         connector_id: int | None = None,
     ) -> call_result.RemoteStartTransactionPayload:
+        # Remote start may be acknowledged before StartTransaction arrives.
+        # Require a later affirmative idle observation before maintenance.
+        observed_at = getattr(self, "connector_status_observed_at", None)
+        if observed_at is not None:
+            observed_at.clear()
         payload: dict[str, Any] = {"id_tag": id_tag}
         if connector_id is not None:
             payload["connector_id"] = connector_id

@@ -1,9 +1,11 @@
 """Stable control dispatch facade: resolution, family routing and error boundary."""
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 from .protocols import Session, SessionRegistry
+from ocpp_csms.session import ChargePointSession
 from ocpp_csms.session.commands import MissingOCPPResponse
 from ._dispatch_validation import _INVALID, _configuration_keys, _non_negative_int, _positive_int, _rfid_entries
 from ._dispatch_support import (_response_payload, _resolve_charger, _smart_charging_unsupported, _composite_schedule_response, _list_version, RFID_CONFIGURATION_KEYS, _rfid_configuration, _send_rfid_list)
@@ -23,6 +25,18 @@ async def dispatch_control(registry: SessionRegistry, request: dict[str, Any]) -
         return {"error": "missing_command"}
     if command in {"tls_status", "tls_enable", "tls_reload", "tls_disable"}:
         return await registry.tls_control(command.removeprefix("tls_"))
+    if command == "close_idle_session":
+        # Never infer a charger or accept a wildcard/session-less close.
+        charger = request.get("charger")
+        session_id = request.get("session_id")
+        if not isinstance(charger, str) or not charger.strip() or "/" in charger:
+            return {"error": "invalid_charger"}
+        if not isinstance(session_id, str) or re.fullmatch(r"[0-9a-f]{32}", session_id) is None:
+            return {"error": "invalid_session_id"}
+        try:
+            return await registry.close_idle_session(charger, session_id)
+        except Exception:
+            return {"error": "session_close_failed"}
     if command == "data_reset_cp":
         cp = request.get("charger")
         if not isinstance(cp, str) or not cp or "/" in cp:
@@ -45,6 +59,11 @@ async def dispatch_control(registry: SessionRegistry, request: dict[str, Any]) -
     if session is None:
         return {"error": "charger_not_connected", "charger": charger}
 
+    live_session = isinstance(session, ChargePointSession)
+    if live_session:
+        if session.qualification_closing:
+            return {"error": "session_closing"}
+        session.control_requests += 1
     try:
         if command in _DATA_COMMANDS:
             return await dispatch_data(registry, session, charger, command, request)
@@ -59,3 +78,6 @@ async def dispatch_control(registry: SessionRegistry, request: dict[str, Any]) -
         return {"error": "missing_ocpp_response"}
     except Exception as exc:
         return {"error": "command_failed", "detail": str(exc)}
+    finally:
+        if live_session:
+            session.control_requests -= 1

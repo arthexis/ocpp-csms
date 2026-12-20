@@ -5,6 +5,7 @@ import ipaddress
 import logging
 import os
 import sqlite3
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -90,6 +91,64 @@ class CSMSServer:
             return await asyncio.to_thread(reset_live_cp, self.events.data_dir, cp)
         finally:
             self._resetting_charge_points.discard(cp)
+
+    async def close_idle_session(self, charge_point_id: str, session_id: str) -> dict[str, Any]:
+        """Close only a verified idle current WebSocket; no OCPP command or reset.
+
+        This is an operator maintenance gate, not a guarantee that a physical
+        user cannot plug in immediately after the last observation.
+        """
+        session = self.session(charge_point_id)
+        if session is None:
+            return {"error": "charger_not_connected"}
+        if session.session_id != session_id:
+            return {"error": "session_mismatch"}
+        if session.qualification_closing or not session.connection.open:
+            return {"error": "session_not_open"}
+        if session.inbound_call_active or session.control_requests:
+            return {"error": "session_busy"}
+        outbound_lock = getattr(session, "_outbound_call_lock", None)
+        if outbound_lock is not None and outbound_lock.locked():
+            return {"error": "session_busy"}
+        if self.active_transactions(charge_point_id):
+            return {"error": "active_transaction"}
+        known = set(self.physical_connector_ids(charge_point_id))
+        observed = session.connector_statuses
+        if not known or not known.issubset(observed):
+            return {"error": "idle_status_unknown"}
+        if any(status != "Available" for status in observed.values()):
+            return {"error": "connector_not_available"}
+        now = time.monotonic()
+        if any(not 0 <= now - session.connector_status_observed_at.get(connector, float("-inf")) <= 120
+               for connector in known):
+            return {"error": "idle_status_stale"}
+
+        # No await between the final admission checks and marking this exact
+        # object closing. Existing dispatches are counted; new ones refuse it.
+        session.qualification_closing = True
+        details = {"session_id": session_id}
+        try:
+            # Audit must succeed before the side effect.
+            self.events.record_runtime("idle_session_close_requested", charger_id=charge_point_id, details=details)
+        except Exception:
+            session.qualification_closing = False
+            return {"error": "session_close_audit_failed"}
+        try:
+            # websockets' protocol close is bounded by its close_timeout.
+            # Await the normal close handshake; never abort the transport or
+            # follow the registry to a new session if the charger reconnects.
+            await session.connection.close(code=1001, reason="Authorized idle session qualification")
+            if not session.connection.closed:
+                raise RuntimeError("close not confirmed")
+        except Exception:
+            self._record_runtime("idle_session_close_unconfirmed", charger_id=charge_point_id, details=details)
+            return {"error": "session_close_unconfirmed", "session_id": session_id}
+        finally:
+            if session.connection.open:
+                session.qualification_closing = False
+
+        self._record_runtime("idle_session_closed", charger_id=charge_point_id, details=details)
+        return {"ok": True, "response": {"session_id": session_id, "closed": True}}
 
     async def tls_control(self, action: str) -> dict[str, object]:
         if self._tls_listener is None:
