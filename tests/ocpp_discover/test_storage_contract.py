@@ -183,6 +183,18 @@ def test_preflight_and_fail_forward_order_preserved():
     assert unit.index("ExecStartPre=") < unit.index("ExecStart=")
     assert "OCPP_DISCOVER_ALLOW_ROUTED_HTTP_80" not in unit
 
+
+def test_fresh_policy_is_recorded_before_creating_legacy_footprint():
+    repo = Path(__file__).resolve().parents[2]
+    tasks = (repo / "ansible/roles/ocpp_discover/tasks/main.yml").read_text()
+    assert (tasks.index("Inspect preexisting Discover state")
+            < tasks.index("Resolve explicit, recorded, legacy or fresh Discover lifecycle")
+            < tasks.index("Persist first-install selected policy")
+            < tasks.index("Ensure OCPP Discover persistent state directory exists")
+            < tasks.index("Prepare OCPP Discover persistent integration"))
+    # Existing-site overrides are recorded only after inherited network validation.
+    assert tasks.index("Verify inherited network state") < tasks.index("Record explicit or inherited lifecycle")
+
 def test_boot_readiness_wait_retries_transient_mainpid(tmp_path):
     _, active, _, _, _ = _fixture(tmp_path)
     response = CompletedProcess(["systemctl"], 0, stdout="123\n")
