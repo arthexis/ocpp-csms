@@ -91,6 +91,7 @@ stage_only=0
 diagnostics=0
 private_diag_probe=1
 diagnostics_port=
+diagnostics_port_seen=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -108,11 +109,13 @@ while [ "$#" -gt 0 ]; do
         --no-private-diag-probe) private_diag_probe=0; shift ;;
         --diagnostics-port)
             [ "$#" -ge 2 ] || { printf 'Missing value for --diagnostics-port.\n' >&2; exit 2; }
-            [ -z "$diagnostics_port" ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
+            [ "$diagnostics_port_seen" -eq 0 ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
+            diagnostics_port_seen=1
             diagnostics_port=$2; shift 2 ;;
         --diagnostics-port=*)
-            [ -z "$diagnostics_port" ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
-            diagnostics_port=\${1#--diagnostics-port=}; shift ;;
+            [ "$diagnostics_port_seen" -eq 0 ] || { printf 'Duplicate diagnostics port.\n' >&2; exit 2; }
+            diagnostics_port_seen=1
+            diagnostics_port=${1#--diagnostics-port=}; shift ;;
         --) shift; break ;;
         -*) printf 'Unknown deployment option: %s\n' "$1" >&2; exit 2 ;;
         *) break ;;
@@ -131,15 +134,15 @@ if [ "$diagnostics" -eq 1 ]; then
     case "$diagnostics_port" in
         *[!0-9]* ) printf 'Invalid diagnostics port.\n' >&2; exit 2 ;;
     esac
-    if [ -n "$diagnostics_port" ]; then
-        [ "$diagnostics_port" -ge 443 ] 2>/dev/null &&
+    if [ "$diagnostics_port_seen" -eq 1 ]; then
+        [ -n "$diagnostics_port" ] && [ "$diagnostics_port" -ge 443 ] 2>/dev/null &&
         [ "$diagnostics_port" -le 65535 ] 2>/dev/null || {
             printf 'Diagnostics port must be 443..65535.\n' >&2; exit 2; }
         exec ansible-playbook "$ROOT/ansible/playbooks/private-diagnostics.yml" -i localhost, -c local -e "diag_requested_port=$diagnostics_port"
     fi
     exec ansible-playbook "$ROOT/ansible/playbooks/private-diagnostics.yml" -i localhost, -c local
 fi
-if [ -n "$diagnostics_port" ]; then
+if [ "$diagnostics_port_seen" -eq 1 ]; then
     printf '%s\n' '--diagnostics-port requires --diagnostics.' >&2
     exit 2
 fi
@@ -211,6 +214,9 @@ if [ -z "$expose" ] && [ "$stage_only" -eq 0 ] && [ "$dev" -eq 0 ]; then
 fi
 
 if [ -n "$expose" ]; then
+    if [ "$stage_only" -eq 1 ] || [ "$dev" -eq 1 ]; then
+        printf '%s\n' '--expose cannot be combined with --stage-only or --dev.' >&2; exit 2
+    fi
     case "$expose" in
         *[!a-z0-9.-]*|.*|*..*|'') printf 'Invalid public DNS hostname.\n' >&2; exit 2 ;;
         *.*) ;;

@@ -6,6 +6,8 @@
       - "'.' in ocpp_csms_expose"
       - ocpp_expose_upstream_port | int > 0
       - (ocpp_csms_wired_interface | default('')) == ''
+      - not (ocpp_csms_stage_only | default(false) | bool)
+      - not (ocpp_csms_dev | default(false) | bool)
     fail_msg: Expose requires a valid FQDN, CSMS upstream port and a public ingress profile.
 
 - name: Verify Basic credentials are configured
@@ -191,15 +193,7 @@
     apply:
       become: true
 
-- name: Configure HTTPS diagnostic hostname for the CLI
-  become: true
-  ansible.builtin.file:
-    path: /etc/ocpp-csms
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
-
+# The CSMS role owns the persistent configuration directory and its permissions.
 - name: Publish configured HTTPS diagnostic endpoint
   become: true
   ansible.builtin.copy:
@@ -333,15 +327,6 @@
     - name: Stop after failed public WSS promotion
       ansible.builtin.fail:
         msg: WSS promotion failed; previous nginx site restored where available.
-
-- name: Persist successfully activated exposure hostname
-  become: true
-  ansible.builtin.file:
-    path: /etc/ocpp-csms
-    state: directory
-    owner: root
-    group: root
-    mode: "0755"
 
 - name: Save authoritative exposure selection
   become: true

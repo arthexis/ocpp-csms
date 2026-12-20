@@ -67,6 +67,8 @@ otherwise answer **101 Switching Protocols**; this and any other result
 The probe never sends credentials or OCPP messages and cannot enroll a charger.
 After `ocpp-csms auth basic`, restart CSMS as shown above before `--expose`.
 
+Exposure is an independent operation; do not combine `--expose` with
+`--stage-only` or `--dev`.
 Use `--no-certbot` only with an already-provisioned compatible certificate.
 Verify `nginx -t`, `certbot renew --dry-run` when applicable, and a full
 authenticated WSS session before commissioning a charger. Separate clients
@@ -257,11 +259,13 @@ charger handshake and real-device reconnect remain separate field tests.
 ### Uninstall
 
 `./deploy.sh --uninstall` runs `ansible/playbooks/uninstall.yml` and removes
-managed systemd services, replaceable application releases, Discover-owned
-persistent nftables integration, and identifiable CSMS-managed nginx sites.
-It does not delete SQLite databases, transaction archives, Basic authentication
-credentials, or TLS certificate archives. No deployment profile is recorded
-or cleared. Back up durable data before uninstalling.
+managed systemd services (including the diagnostic receiver and its activation
+socket), replaceable application releases, Discover-owned persistent nftables
+integration, identifiable CSMS-managed nginx sites, and persisted public/private
+ingress selections. An ambiguous private nginx site must be resolved before
+uninstalling. It does not delete SQLite databases, transaction/diagnostic
+archives, Basic authentication credentials, or TLS certificates/keys.
+Back up durable data before uninstalling.
 
 ### Canary deployment and validation
 

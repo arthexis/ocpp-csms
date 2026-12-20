@@ -5,12 +5,51 @@
   gather_facts: true
   vars:
     ocpp_install_prefix: "{{ ansible_env.HOME }}/.local/share/ocpp-csms"
+    ocpp_uninstall_units:
+      # Stop the activation socket before its service; neither can survive release removal.
+      - ocpp-csms-diagnose.socket
+      - ocpp-csms-diagnose.service
+      - ocpp-discover-dhcp.service
+      - ocpp-discover-restore.service
+      - ocpp-discover.service
+      - ocpp-csms.service
+    ocpp_uninstall_private_site: /etc/nginx/conf.d/ocpp-csms-private-diagnostics.conf
   tasks:
     - name: Ensure uninstall runs as non-root appliance operator
       ansible.builtin.assert:
         that:
           - ansible_user_id != 'root'
           - ansible_user_uid | int != 0
+
+    - name: Inspect private diagnostics nginx site before uninstall mutations
+      become: true
+      ansible.builtin.stat:
+        path: "{{ ocpp_uninstall_private_site }}"
+        follow: false
+      register: ocpp_uninstall_private
+
+    - name: Require an ordinary private diagnostics site before reading it
+      ansible.builtin.assert:
+        that:
+          - ocpp_uninstall_private.stat.isreg | default(false)
+          - not (ocpp_uninstall_private.stat.islnk | default(false))
+        fail_msg: Refusing to uninstall ambiguous private diagnostics nginx configuration.
+      when: ocpp_uninstall_private.stat.exists
+
+    - name: Inspect private diagnostics ownership marker
+      become: true
+      ansible.builtin.slurp:
+        src: "{{ ocpp_uninstall_private_site }}"
+      register: ocpp_uninstall_private_contents
+      no_log: true
+      when: ocpp_uninstall_private.stat.exists
+
+    - name: Refuse to remove unowned or ambiguous private diagnostics site
+      ansible.builtin.assert:
+        that:
+          - "'Managed by ocpp-csms private diagnostics' in (ocpp_uninstall_private_contents.content | b64decode)"
+        fail_msg: Verify or migrate the private diagnostics site before uninstalling.
+      when: ocpp_uninstall_private.stat.exists
 
     - name: Withdraw CSMS-owned provider before uninstalling its release
       become: true
@@ -24,29 +63,38 @@
         path: /etc/ocpp-csms-mcp-policy.json
         state: absent
 
+    - name: Inspect managed systemd units
+      become: true
+      ansible.builtin.stat:
+        path: "/etc/systemd/system/{{ item }}"
+      loop: "{{ ocpp_uninstall_units }}"
+      register: ocpp_uninstall_unit_files
+
     - name: Stop and disable OCPP managed services if present
       become: true
+      ansible.builtin.systemd_service:
+        name: "{{ item.item }}"
+        state: stopped
+        # The socket-activated service itself is static, not enabled at boot.
+        enabled: "{{ omit if item.item == 'ocpp-csms-diagnose.service' else false }}"
+      loop: "{{ ocpp_uninstall_unit_files.results }}"
+      when: item.stat.exists
+
+    - name: Require every managed unit to be inactive before removing runtime
+      become: true
       ansible.builtin.command:
-        argv: [systemctl, disable, --now, "{{ item }}"]
-      loop:
-        - ocpp-discover-dhcp.service
-        - ocpp-discover-restore.service
-        - ocpp-discover.service
-        - ocpp-csms.service
-      register: ocpp_uninstall_disable
+        argv: [systemctl, is-active, "{{ item }}"]
+      loop: "{{ ocpp_uninstall_units }}"
+      register: ocpp_uninstall_unit_state
       changed_when: false
-      failed_when: false
+      failed_when: ocpp_uninstall_unit_state.stdout | trim not in ['inactive', 'failed', 'unknown']
 
     - name: Remove managed systemd unit files
       become: true
       ansible.builtin.file:
         path: "/etc/systemd/system/{{ item }}"
         state: absent
-      loop:
-        - ocpp-discover-dhcp.service
-        - ocpp-discover-restore.service
-        - ocpp-discover.service
-        - ocpp-csms.service
+      loop: "{{ ocpp_uninstall_units }}"
 
     - name: Remove managed DHCP configuration but retain lease data
       become: true
@@ -116,6 +164,14 @@
         state: absent
       loop: "{{ ocpp_uninstall_nginx_sites | default([]) }}"
 
+    - name: Remove identified private diagnostics nginx site
+      become: true
+      ansible.builtin.file:
+        path: "{{ ocpp_uninstall_private_site }}"
+        state: absent
+      when: ocpp_uninstall_private.stat.exists
+      register: ocpp_uninstall_private_removed
+
     - name: Remove CSMS certificate renewal hook
       become: true
       ansible.builtin.file:
@@ -126,14 +182,23 @@
       become: true
       ansible.builtin.command: nginx -t
       changed_when: false
-      when: ocpp_uninstall_nginx_removed.changed | default(false)
+      when: (ocpp_uninstall_nginx_removed.changed | default(false)) or (ocpp_uninstall_private_removed.changed | default(false))
 
     - name: Reload nginx after removing CSMS exposure
       become: true
       ansible.builtin.systemd_service:
         name: nginx
         state: reloaded
-      when: ocpp_uninstall_nginx_removed.changed | default(false)
+      when: (ocpp_uninstall_nginx_removed.changed | default(false)) or (ocpp_uninstall_private_removed.changed | default(false))
+
+    - name: Clear persisted ingress selections after nginx convergence
+      become: true
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/ocpp-csms/exposure.toml
+        - /etc/ocpp-csms/diagnostics-https.json
 
     - name: Check active Discover redirect table
       become: true

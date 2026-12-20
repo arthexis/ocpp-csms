@@ -3,6 +3,12 @@
   hosts: all
   gather_facts: true
   tasks:
+    # Fail before even package/bootstrap mutations; the role also rechecks before staging.
+    - name: Validate CSMS deployment before package preflight
+      ansible.builtin.include_role:
+        name: ocpp_csms
+        tasks_from: preflight
+
     - name: Detect eth0 interface
       ansible.builtin.stat:
         path: "/sys/class/net/{{ ocpp_discover_interface | default('eth0') }}"

@@ -228,6 +228,10 @@ jobs:
         shell: bash
         run: bash tests/deployment/writer_boundary_faults.sh reuse
 
+      - name: Verify safe diagnostics uninstall and retained data
+        shell: bash
+        run: bash tests/deployment/uninstall_diagnostics.sh
+
       - name: Show service logs on failure
         if: failure()
         run: sudo journalctl -u ocpp-csms.service --no-pager -n 100 || true
