@@ -37,6 +37,7 @@ ocpp_discover_duplicate_recovery: []
 ocpp_discover_wired_scope: []
 ocpp_discover_wired_auto: false
 
-# Empty means keep the last operator-selected lifecycle (resident on first install).
+# Empty preserves recorded policy; unmarked legacy installs stay resident,
+# and a genuinely new Discover installation defaults to on_demand.
 ocpp_discover_lifecycle: ""
 ocpp_discover_lifecycle_path: /etc/ocpp-discover/lifecycle-mode
