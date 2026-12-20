@@ -146,6 +146,83 @@
     fail_msg: >-
       Stable OCPP Discover command does not resolve to the active current release.
 
+# Capture the pre-install footprint before creating directories or nftables
+# integration. Missing policy alone does not distinguish legacy from fresh.
+- name: Inspect existing Discover unit
+  become: true
+  ansible.builtin.stat:
+    path: "{{ ocpp_discover_service_path }}"
+  register: ocpp_discover_live_unit
+
+- name: Inspect preexisting Discover state
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ ocpp_discover_persistent_dir }}"
+    - "{{ ocpp_discover_runtime_dir }}"
+    - /etc/ocpp-discover/nftables.conf
+    - /etc/systemd/system/ocpp-discover-restore.service
+  register: ocpp_discover_prior_state
+
+- name: Inspect recorded Discover lifecycle policy
+  become: true
+  ansible.builtin.stat:
+    path: "{{ ocpp_discover_lifecycle_path }}"
+  register: ocpp_discover_lifecycle_file
+
+- name: Read recorded Discover lifecycle
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ ocpp_discover_lifecycle_path }}"
+  register: ocpp_discover_lifecycle_record
+  when: ocpp_discover_lifecycle_file.stat.exists
+
+- name: Detect unmarked legacy Discover footprint
+  ansible.builtin.set_fact:
+    ocpp_discover_legacy_footprint: >-
+      {{ ocpp_discover_live_unit.stat.exists
+         or (ocpp_discover_prior_state.results | selectattr('stat.exists') | list | length > 0) }}
+
+- name: Resolve explicit, recorded, legacy or fresh Discover lifecycle
+  ansible.builtin.set_fact:
+    ocpp_discover_effective_lifecycle: >-
+      {{ ocpp_discover_lifecycle if (ocpp_discover_lifecycle | length > 0)
+         else ((ocpp_discover_lifecycle_record.content | b64decode | trim)
+               if ocpp_discover_lifecycle_file.stat.exists
+               else ('resident' if (ocpp_discover_legacy_footprint | bool)
+                     else 'on_demand')) }}
+
+- name: Validate effective Discover lifecycle
+  ansible.builtin.assert:
+    that:
+      - ocpp_discover_effective_lifecycle in ['resident', 'on_demand']
+
+# Record a new installation's selected policy before provisioning other
+# Discover state. A failed first install must not appear legacy on retry.
+# Existing installations still record a changed policy only after validation.
+- name: Record initial lifecycle before first-install integration
+  when:
+    - not ocpp_discover_lifecycle_file.stat.exists
+    - not (ocpp_discover_legacy_footprint | bool)
+  become: true
+  block:
+    - name: Ensure lifecycle policy directory exists
+      ansible.builtin.file:
+        path: "{{ ocpp_discover_lifecycle_path | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Persist first-install selected policy
+      ansible.builtin.copy:
+        content: "{{ ocpp_discover_effective_lifecycle }}\n"
+        dest: "{{ ocpp_discover_lifecycle_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+
 - name: Ensure OCPP Discover persistent state directory exists
   become: true
   ansible.builtin.file:
@@ -186,31 +263,6 @@
     name: nftables.service
     enabled: true
 
-- name: Inspect recorded Discover lifecycle policy
-  become: true
-  ansible.builtin.stat:
-    path: "{{ ocpp_discover_lifecycle_path }}"
-  register: ocpp_discover_lifecycle_file
-
-- name: Read recorded Discover lifecycle
-  become: true
-  ansible.builtin.slurp:
-    src: "{{ ocpp_discover_lifecycle_path }}"
-  register: ocpp_discover_lifecycle_record
-  when: ocpp_discover_lifecycle_file.stat.exists
-
-- name: Resolve Discover lifecycle (resident only for unconfigured hosts)
-  ansible.builtin.set_fact:
-    ocpp_discover_effective_lifecycle: >-
-      {{ ocpp_discover_lifecycle if (ocpp_discover_lifecycle | length > 0)
-         else ((ocpp_discover_lifecycle_record.content | b64decode | trim)
-               if ocpp_discover_lifecycle_file.stat.exists else 'resident') }}
-
-- name: Validate effective Discover lifecycle
-  ansible.builtin.assert:
-    that:
-      - ocpp_discover_effective_lifecycle in ['resident', 'on_demand']
-
 - name: Verify inherited network state before allowing on-demand operation
   become: true
   ansible.builtin.command:
@@ -243,12 +295,6 @@
       - verify
       - "{{ ocpp_discover_candidate_service_path }}"
   changed_when: false
-
-- name: Inspect existing Discover unit
-  become: true
-  ansible.builtin.stat:
-    path: "{{ ocpp_discover_service_path }}"
-  register: ocpp_discover_live_unit
 
 - name: Quiesce existing Discover before installing on-demand policy
   become: true
