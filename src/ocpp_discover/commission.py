@@ -41,6 +41,7 @@ def commission(*, data_dir, runtime_dir, persistent_dir, interface, listen_port,
     lifecycle.restore_addresses(
         persistent_dir=persistent_dir, runtime_dir=runtime_dir, data_dir=data_dir,
         interface=interface, direct_pair=direct_pair, duplicate_pair=duplicate_pair,
+        listen_port=listen_port,
     )
     policy = routed_http_policy.load_policy(default_interface=interface)
     if wired_auto or wired_scope is not None:
@@ -166,9 +167,19 @@ def invoke(argv):
         if kind.stdout.strip() != "oneshot":
             raise RuntimeError("commission_requires_on_demand_lifecycle")
         result = subprocess.run(["systemctl", "start", "ocpp-discover.service"], check=False)
-        # The unit records the structured outcome in its journal. Do not
-        # infer commissioning success merely from CSMS being alive.
-        return result.returncode
+        if result.returncode:
+            return result.returncode
+        # systemd treats a deferred attempt as a successful *unit lifecycle*.
+        # Preserve the explicit attempt's outcome at the operator CLI boundary.
+        status = subprocess.run(
+            ["systemctl", "show", "ocpp-discover.service", "-p", "ExecMainStatus", "--value"],
+            check=True, capture_output=True, text=True, timeout=10,
+        ).stdout.strip()
+        if status == "3":
+            return 3
+        if status == "0":
+            return 0
+        raise RuntimeError("unexpected_commission_exit_status")
     except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print(str(exc))
         return 1

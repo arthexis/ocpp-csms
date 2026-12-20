@@ -128,3 +128,34 @@ def test_migration_rejects_journal_outside_installed_profile(tmp_path, monkeypat
             direct_pair=(r.source_ip, r.destination_ips[0]),
         )
     assert handoff.load_discovered(persistent) == r
+
+
+@pytest.mark.parametrize("status, expected", [("0", 0), ("3", 3), ("1", 1), ("", 1)])
+def test_operator_preserves_deferred_outcome_on_successful_systemd_start(monkeypatch, status, expected):
+    monkeypatch.setattr(commission.discover, "require_root", lambda: None)
+    seen = []
+    def systemctl(argv, **kwargs):
+        seen.append(argv)
+        if "Type" in argv:
+            return SimpleNamespace(stdout="oneshot\n")
+        if "start" in argv:
+            return SimpleNamespace(returncode=0)
+        assert "ExecMainStatus" in argv
+        return SimpleNamespace(stdout=status + "\n")
+    monkeypatch.setattr(commission.subprocess, "run", systemctl)
+    assert commission.invoke([]) == expected
+    assert [argv[1] for argv in seen] == ["show", "start", "show"]
+
+
+@pytest.mark.parametrize("wrong_field", ["interface", "listen_port"])
+def test_migration_rejects_receipt_outside_installed_scope(tmp_path, wrong_field):
+    persistent = tmp_path / "state"
+    receipt = make_receipt()
+    handoff.persist_discovered(persistent, receipt)
+    scope = {"interface": receipt.interface, "listen_port": receipt.listen_port}
+    scope[wrong_field] = "other0" if wrong_field == "interface" else receipt.listen_port + 1
+    with pytest.raises(RuntimeError, match="commission_receipt_outside_scope"):
+        lifecycle.check_on_demand(
+            persistent_dir=persistent, runtime_dir=tmp_path, **scope,
+        )
+    assert handoff.load_discovered(persistent) == receipt

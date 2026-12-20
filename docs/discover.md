@@ -60,7 +60,7 @@ The command invokes the installed **one-shot** unit, which uses its
 Ansible-selected interface, scope, listener and active CSMS database. The
 output is a structured `discovered`, `direct`, `persistent`, `deferred`
 or error outcome in the journal. No evidence is a deferred result (process
-exit 3), not a failure of CSMS and not proof of a commissioned charger.
+exit 3 returned by the operator CLI), not a failed systemd unit, a failure of CSMS, or proof of a commissioned charger.
 Re-run when a genuine charger reconnect can be observed. Wired and explicit
 direct-pair commissioning retain the modern fresh session proof. Generic
 on-demand commissioning accepts repeated supported plaintext SYNs only; an
@@ -78,7 +78,7 @@ require review; never remove the Discover receipt to retire the daemon.
 
 Do not run commissioning or its internal Python entry point concurrently
 with a deployment, network change or another recovery operation. The
-installer refuses a running one-shot during a writer handoff. The normal
+installer refuses a running one-shot before release convergence, including unchanged releases. The normal
 operator command is managed by systemd; `service` is reserved for the
 resident lifecycle. The physical reboot and reconnection qualification in
 #422 is still required before changing the default.

@@ -55,7 +55,7 @@ def remove_persistent_state(*, persistent_dir: str | Path = DEFAULT_PERSISTENT_D
 
 
 def check_on_demand(*, persistent_dir, runtime_dir, require_live=False,
-                    interface=None, direct_pair=None, duplicate_pair=None) -> None:
+                    interface=None, listen_port=None, direct_pair=None, duplicate_pair=None) -> None:
     """Refuse ambiguous inherited address ownership; never remove a legacy claim."""
     if (Path(runtime_dir) / "address.json").exists():
         raise RuntimeError("legacy_address_claim_requires_migration")
@@ -69,6 +69,9 @@ def check_on_demand(*, persistent_dir, runtime_dir, require_live=False,
             raise RuntimeError("unproven_adaptation_requires_review")
         return
     receipt = handoff.load_discovered(persistent_dir)
+    if ((interface is not None and receipt.interface != interface)
+            or (listen_port is not None and receipt.listen_port != listen_port)):
+        raise RuntimeError("commission_receipt_outside_scope")
     if has_journal:
         alias = direct_alias._read(persistent_dir)
         duplicate = duplicate_recovery._read(persistent_dir)
@@ -95,10 +98,11 @@ def check_on_demand(*, persistent_dir, runtime_dir, require_live=False,
 
 
 def restore_addresses(*, persistent_dir, runtime_dir, data_dir, interface,
-                      direct_pair=None, duplicate_pair=None, require_live=False) -> dict[str, object]:
+                      direct_pair=None, duplicate_pair=None, require_live=False, listen_port=None) -> dict[str, object]:
     """Restore only previously proven address journals, not discover new endpoints."""
     check_on_demand(persistent_dir=persistent_dir, runtime_dir=runtime_dir,
-                    require_live=require_live, interface=interface, direct_pair=direct_pair, duplicate_pair=duplicate_pair)
+                    require_live=require_live, interface=interface, listen_port=listen_port,
+                    direct_pair=direct_pair, duplicate_pair=duplicate_pair)
     alias = direct_alias.claim_path(persistent_dir).exists()
     duplicate = duplicate_recovery.journal(persistent_dir).exists()
     if not alias and not duplicate:
@@ -123,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--runtime-dir", default="/run/ocpp-discover")
     check.add_argument("--require-live", action="store_true")
     check.add_argument("--interface")
+    check.add_argument("--listen-port", type=int)
     check.add_argument("--direct-pair", nargs=2)
     check.add_argument("--duplicate-recovery", nargs=2)
     restore = subparsers.add_parser("restore-addresses")
@@ -130,6 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--runtime-dir", default="/run/ocpp-discover")
     restore.add_argument("--data-dir", required=True)
     restore.add_argument("--interface", required=True)
+    restore.add_argument("--listen-port", type=int)
     restore.add_argument("--direct-pair", nargs=2)
     restore.add_argument("--duplicate-recovery", nargs=2)
     remove = subparsers.add_parser("remove")
@@ -148,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(report["state"])
         elif args.command == "check-on-demand":
             check_on_demand(persistent_dir=args.persistent_dir, runtime_dir=args.runtime_dir,
-                            require_live=args.require_live, interface=args.interface,
+                            require_live=args.require_live, interface=args.interface, listen_port=args.listen_port,
                             direct_pair=tuple(args.direct_pair) if args.direct_pair else None,
                             duplicate_pair=tuple(args.duplicate_recovery) if args.duplicate_recovery else None)
         elif args.command == "restore-addresses":
@@ -157,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                 data_dir=args.data_dir, interface=args.interface,
                 direct_pair=tuple(args.direct_pair) if args.direct_pair else None,
                 duplicate_pair=tuple(args.duplicate_recovery) if args.duplicate_recovery else None,
-                require_live=True,
+                require_live=True, listen_port=args.listen_port,
             )
             print(json.dumps(report, sort_keys=True))
         else:
