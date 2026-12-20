@@ -6,11 +6,18 @@ Keep code changes separate from documentation-only work. PR CI is the intended v
 
 ## Development and tests
 
-Install development dependencies with:
+Create an isolated development environment in the checkout. The appliance
+installer builds production releases only; it does not install test dependencies.
 
 ```bash
+python3 -m venv .venv
+. .venv/bin/activate
 python -m pip install -e ".[dev]"
+ocpp-csms --help
 ```
+
+Use the installed `ocpp-csms` entry point (or `.venv/bin/ocpp-csms` without
+activation). Appliance operations continue to use `/usr/local/bin/ocpp-csms`.
 
 The main test boundaries are:
 

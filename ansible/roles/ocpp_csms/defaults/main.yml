@@ -7,7 +7,6 @@ ocpp_csms_service_name: "ocpp-csms.service"
 ocpp_csms_command_path: "/usr/local/bin/ocpp-csms"
 
 ocpp_csms_stage_only: false
-ocpp_csms_dev: false
 
 ocpp_csms_build_requirements:
   - "setuptools>=68"

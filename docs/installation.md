@@ -68,7 +68,7 @@ The probe never sends credentials or OCPP messages and cannot enroll a charger.
 After `ocpp-csms auth basic`, restart CSMS as shown above before `--expose`.
 
 Exposure is an independent operation; do not combine `--expose` with
-`--stage-only` or `--dev`.
+`--stage-only`.
 Use `--no-certbot` only with an already-provisioned compatible certificate.
 Verify `nginx -t`, `certbot renew --dry-run` when applicable, and a full
 authenticated WSS session before commissioning a charger. Separate clients

@@ -29,7 +29,7 @@
 
 - name: Capture immutable release identifier
   ansible.builtin.set_fact:
-    ocpp_csms_release_id: "{{ ocpp_csms_release_revision.stdout ~ ('-dev' if ocpp_csms_dev | bool else '') }}"
+    ocpp_csms_release_id: "{{ ocpp_csms_release_revision.stdout }}"
 
 - name: Create OCPP CSMS base directories
   ansible.builtin.file:
@@ -288,18 +288,6 @@
       Expected exactly one built OCPP CSMS application wheel for the release.
   when:
     - not ocpp_csms_release_ready.stat.exists
-
-- name: Install release development dependencies
-  ansible.builtin.pip:
-    name:
-      - "pytest>=8,<9"
-      - "pytest-asyncio>=0.23,<2"
-      - "pytest-xdist>=3,<4"
-    virtualenv: "{{ ocpp_csms_release_venv }}"
-    umask: "0022"
-  when:
-    - not ocpp_csms_release_ready.stat.exists
-    - ocpp_csms_dev | bool
 
 - name: Install OCPP CSMS application wheel into immutable release
   ansible.builtin.pip:

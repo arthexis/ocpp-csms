@@ -18,6 +18,8 @@ active_data_dir() {
 
 test -L "$current" || die "missing current release symlink"
 before_release="$(readlink -f "$current")"
+[[ "${before_release##*/}" =~ ^[0-9a-f]{12}$ ]] || die "unexpected production release identifier"
+test ! -x "$current/venv/bin/pytest" || die "development dependencies in appliance release"
 before_pid="$(pid)"
 [[ "$before_pid" =~ ^[1-9][0-9]*$ ]] || die "service not running"
 before_data="$(active_data_dir)"

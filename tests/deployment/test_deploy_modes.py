@@ -48,6 +48,8 @@ def test_diagnostics_port_dispatch(dispatch, option):
     ("--diagnostics-port=443",),
     ("--expose", "example.test", "--stage-only"),
     ("--stage-only", "--expose=example.test"),
+    ("--dev",),
+    ("--stage-only", "--dev"),
     ("--expose", "example.test", "--dev"),
 ])
 def test_incompatible_or_invalid_deploy_modes_do_not_dispatch(dispatch, args):
@@ -62,3 +64,11 @@ def test_valid_explicit_exposure_dispatches_only_exposure_playbook(dispatch):
     assert argv[0].endswith("/expose.yml")
     assert "ocpp_csms_expose=example.test" in argv
     assert "ocpp_csms_no_certbot=true" in argv
+
+
+def test_stage_only_remains_available_without_development_mode(dispatch):
+    result, argv = dispatch("--stage-only", "--no-private-diag-probe")
+    assert result.returncode == 0, result.stderr
+    assert argv[0].endswith("/install.yml")
+    assert "ocpp_csms_stage_only=true" in argv
+    assert "ocpp_csms_private_diag_probe=false" in argv

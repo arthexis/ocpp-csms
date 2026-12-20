@@ -7,7 +7,6 @@
       - ocpp_expose_upstream_port | int > 0
       - (ocpp_csms_wired_interface | default('')) == ''
       - not (ocpp_csms_stage_only | default(false) | bool)
-      - not (ocpp_csms_dev | default(false) | bool)
     fail_msg: Expose requires a valid FQDN, CSMS upstream port and a public ingress profile.
 
 - name: Verify Basic credentials are configured
