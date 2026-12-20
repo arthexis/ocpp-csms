@@ -2,39 +2,30 @@
 - name: Validate local field interface and arguments
   ansible.builtin.assert:
     that:
-      - diag_operator not in ['', 'root']
+      - ocpp_csms_service_user not in ['', 'root']
       - ansible_eth0.active | bool
-- name: Discover the one directly connected charger from eth0 neighbor table
+- name: Discover the unique live charger and reachable private address
   ansible.builtin.command:
     argv:
       - python3
-      - -c
-      - |
-        import ipaddress,json,subprocess,sys
-        iface = ipaddress.IPv4Interface(sys.argv[1])
-        rows = json.loads(subprocess.check_output(
-            ["ip", "-j", "neigh", "show", "dev", "eth0"], text=True))
-        found = set()
-        for row in rows:
-            try:
-                peer = ipaddress.IPv4Address(row["dst"])
-            except (KeyError, ValueError):
-                continue
-            states = row.get("state", [])
-            if isinstance(states, str):
-                states = [states]
-            if row.get("lladdr") and not ({"FAILED", "INCOMPLETE"} & set(states)) and peer in iface.network and peer != iface.ip:
-                found.add(str(peer))
-        if len(found) != 1:
-            raise SystemExit("expected exactly one charger on eth0; found " + str(len(found)))
-        print(next(iter(found)))
-      - "{{ ansible_eth0.ipv4.address }}/{{ ansible_eth0.ipv4.netmask }}"
-  register: diag_peer
+      - "{{ playbook_dir }}/../../scripts/private_diagnostics_auto.py"
+      - --cli
+      - "{{ ocpp_csms_runtime_command }}"
+      - --service
+      - "{{ ocpp_csms_service_name }}"
+      - --storage-root
+      - "{{ ocpp_csms_data_dir }}"
+  become: false
+  register: diag_target
   changed_when: false
   when: not (diag_auto | default(false) | bool)
-- name: Pin private receiver to discovered charger's IP
+- name: Resolve the shared validated diagnostics target
   ansible.builtin.set_fact:
-    diag_charger_ip: "{{ diag_auto_target.charger_ip if (diag_auto | default(false) | bool) else diag_peer.stdout }}"
+    diag_selected_target: "{{ diag_auto_target if (diag_auto | default(false) | bool) else (diag_target.stdout | from_json) }}"
+- name: Pin private receiver to discovered charger's IP and server address
+  ansible.builtin.set_fact:
+    diag_charger_ip: "{{ diag_selected_target.charger_ip }}"
+    diag_ip: "{{ diag_selected_target.server_ip }}"
 - name: Require charger IP within dedicated eth0 subnet
   ansible.builtin.command:
     argv:
@@ -49,22 +40,6 @@
       - "{{ diag_charger_ip }}"
       - "{{ ansible_eth0.ipv4.address }}/{{ ansible_eth0.ipv4.netmask }}"
   changed_when: false
-- name: Discover reachable local address from connected charger sDomain
-  ansible.builtin.command:
-    argv:
-      - python3
-      - "{{ playbook_dir }}/../../scripts/private_diagnostics_target.py"
-      - --cli
-      - "{{ diag_home }}/.local/share/ocpp-csms/current/venv/bin/ocpp-csms"
-      - --charger-ip
-      - "{{ diag_charger_ip }}"
-  become: false
-  register: diag_target
-  changed_when: false
-  when: not (diag_auto | default(false) | bool)
-- name: Bind private receiver to address currently used by charger
-  ansible.builtin.set_fact:
-    diag_ip: "{{ diag_auto_target.server_ip if (diag_auto | default(false) | bool) else (diag_target.stdout | from_json)['server_ip'] }}"
 - name: Select available or currently managed HTTPS port
   ansible.builtin.command:
     argv: >-
@@ -80,7 +55,7 @@
     diag_port_num: "{{ diag_port_selection.stdout | int }}"
 - name: Ensure current CSMS Python environment exists
   ansible.builtin.stat:
-    path: "{{ diag_home }}/.local/share/ocpp-csms/current/venv/bin/python"
+    path: "{{ ocpp_csms_runtime_python }}"
   register: diag_python
 - name: Refuse missing CSMS runtime
   ansible.builtin.assert:
@@ -144,6 +119,9 @@
 - name: Provision shared diagnostic receiver
   ansible.builtin.include_role:
     name: ocpp_diagnostics_receiver
+    apply:
+      become: true
+  when: not (diag_auto | default(false) | bool)
 - name: Inspect existing nginx site
   ansible.builtin.stat:
     path: "{{ diag_site }}"
@@ -191,6 +169,10 @@
         name: nginx
         state: reloaded
       when: diag_site_changed.changed
+    - name: Verify shared diagnostic receiver
+      ansible.builtin.include_role:
+        name: ocpp_diagnostics_receiver
+        tasks_from: verify
   rescue:
     - name: Restore previous site when present
       ansible.builtin.copy:
@@ -216,24 +198,9 @@
     - name: Fail after restored nginx
       ansible.builtin.fail:
         msg: Private diagnostics deployment failed, nginx site rolled back
-- name: Verify local receiver socket rejects GET
-  ansible.builtin.command:
-    argv:
-      - python3
-      - -c
-      - |
-        import socket
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(8)
-            s.connect("/run/ocpp-csms-diagnose.sock")
-            s.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            response = s.recv(128)
-        if not response.startswith(b"HTTP/1.1 405 "):
-            raise SystemExit("receiver did not reject GET")
-  changed_when: false
 - name: Publish HTTPS configuration only after successful validation
   ansible.builtin.copy:
-    dest: /etc/ocpp-csms/diagnostics-https.json
+    dest: "{{ ocpp_csms_config_dir }}/diagnostics-https.json"
     owner: root
     group: root
     mode: "0644"

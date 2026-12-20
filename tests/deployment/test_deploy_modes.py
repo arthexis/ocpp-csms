@@ -313,7 +313,7 @@ def test_prune_bypasses_ansible_and_inherits_canonical_lock(dispatch, options, e
     assert calls == []
     argv = json.loads(result.stdout)
     assert argv[:3] == ["--owner", "csms", "--root"]
-    assert argv[3].endswith("/.local/share/ocpp-csms")
+    assert argv[3] == str(dispatch.lock.parents[3] / ".local/share/ocpp-csms")
     assert argv[4:6] == ["--cli", "/usr/local/bin/ocpp-csms"]
     assert argv[6:] == expected
 

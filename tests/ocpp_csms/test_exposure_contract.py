@@ -66,18 +66,14 @@ def test_nginx_dav_regex_quantifiers_are_quoted():
 def test_expose_checks_socket_activation_before_success():
     """The nginx expose role must reject a missing or broken diagnose process."""
     tasks = TASKS.read_text()
-    before_socket, socket_and_later = tasks.split(
-        "Verify diagnostic receiver socket is enabled and listening", 1
-    )
-    socket_config, smoke_and_later = socket_and_later.split(
-        "Confirm socket activation serves the receiver HTTP protocol", 1
-    )
-    smoke_check, rollback = smoke_and_later.split(
+    before_socket, socket_and_later = tasks.split("Verify shared diagnostic receiver", 1)
+    include, rollback = socket_and_later.split(
         "  rescue:\n    - name: Restore previous nginx site", 1
     )
+    verify = (ROOT / "ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml").read_text()
     assert "Promote validated public WSS site with rollback" in before_socket
-    assert "ocpp-csms-diagnose.socket" in socket_config
-    assert "/run/ocpp-csms-diagnose.sock" in smoke_check
-    assert "HTTP/1.1 405 " in smoke_check
+    assert "tasks_from: verify" in include
+    assert "ocpp-csms-diagnose.socket" in verify
+    assert "/run/ocpp-csms-diagnose.sock" in verify
+    assert "HTTP/1.1 405 " in verify
     assert "Reload restored nginx configuration" in rollback
-

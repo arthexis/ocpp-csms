@@ -27,21 +27,14 @@ def test_charger_reachable_address_is_locally_owned():
             helper.choose_server_ip(invalid, owned)
 
 
-def test_parse_charger_sdomain_and_service_data_dir(tmp_path):
+def test_parse_charger_sdomain():
     helper = _load("target_proc", "scripts/private_diagnostics_target.py")
     assert helper.parse_domain_config("KEY\tACCESS\tVALUE\nsDomain\tRW\t10.42.0.1\n") == "10.42.0.1"
     with pytest.raises(ValueError):
         helper.parse_domain_config("KEY\tACCESS\tVALUE\n")
     with pytest.raises(ValueError):
         helper.parse_domain_config("sDomain\tRW\t10.42.0.1\nsDomain\tRW\t10.42.0.2\n")
-    d = tmp_path / "999"
-    d.mkdir()
-    (d / "cmdline").write_bytes(b"/usr/bin/python3\0ocpp-csms\0--data-dir\0/var/schemas/8\0serve\0")
-    assert helper.service_data_dir(999, tmp_path) == "/var/schemas/8"
-    (d / "cmdline").write_bytes(b"ocpp-csms\0--data-dir=/var/schemas/9\0serve\0")
-    assert helper.service_data_dir(999, tmp_path) == "/var/schemas/9"
-    with pytest.raises(ValueError):
-        helper.service_data_dir(0, tmp_path)
+
 
 
 @pytest.mark.parametrize(("sdomain", "expected"), [
@@ -51,14 +44,12 @@ def test_parse_charger_sdomain_and_service_data_dir(tmp_path):
 ])
 def test_discover_from_one_connected_charger(tmp_path, monkeypatch, sdomain, expected):
     helper = _load("target_discovery_" + sdomain.replace(".", "_"), "scripts/private_diagnostics_target.py")
-    d = tmp_path / "555"
-    d.mkdir()
-    (d / "cmdline").write_bytes(b"ocpp-csms\0--data-dir\0/home/arthe/ocpp-csms-data/schemas/8\0serve\0")
     calls = []
     def fake_output(argv, **kwargs):
         calls.append(argv)
-        if argv[0] == "systemctl":
-            return "555\n"
+        if "ocpp_csms.active_storage" in argv:
+            assert argv[-4:] == ["--service", "field-csms.service", "--storage-root", str(tmp_path)]
+            return json.dumps({"active": "/home/arthe/ocpp-csms-data/schemas/8"})
         if argv[0] == "ip":
             return json.dumps([
                 {"ifname": "eth0", "addr_info": [{"family": "inet", "local": "192.168.129.10"}]},
@@ -74,9 +65,9 @@ def test_discover_from_one_connected_charger(tmp_path, monkeypatch, sdomain, exp
     monkeypatch.setattr(helper.subprocess, "check_output", fake_output)
     if expected is None:
         with pytest.raises(ValueError, match="not assigned locally"):
-            helper.discover("/opt/ocpp-csms", "192.168.129.182", proc_root=tmp_path)
+            helper.discover("/opt/ocpp-csms", "192.168.129.182", storage_root=str(tmp_path), service="field-csms.service")
     else:
-        got = helper.discover("/opt/ocpp-csms", "192.168.129.182", proc_root=tmp_path)
+        got = helper.discover("/opt/ocpp-csms", "192.168.129.182", storage_root=str(tmp_path), service="field-csms.service")
         assert got == {"server_ip": expected, "charger_ip": "192.168.129.182", "charge_point": "CP1"}
     assert any("sDomain" in a for a in calls)
 
@@ -93,3 +84,15 @@ def test_port_is_retained_when_server_address_changes(tmp_path, monkeypatch):
     assert helper.choose("10.42.0.1", site) == 9443
     with pytest.raises(ValueError, match="occupied"):
         helper.choose("10.42.0.1", site, 8443)
+
+def test_no_charger_probe_without_authoritative_writer(tmp_path, monkeypatch):
+    helper = _load("target_no_writer", "scripts/private_diagnostics_target.py")
+    calls = []
+    def fake_output(argv, **kwargs):
+        calls.append(argv)
+        assert "ocpp_csms.active_storage" in argv
+        return json.dumps({"active": None})
+    monkeypatch.setattr(helper.subprocess, "check_output", fake_output)
+    with pytest.raises(ValueError, match="authoritative active schema"):
+        helper.discover("/opt/ocpp-csms", "192.168.129.182", storage_root=str(tmp_path))
+    assert len(calls) == 1

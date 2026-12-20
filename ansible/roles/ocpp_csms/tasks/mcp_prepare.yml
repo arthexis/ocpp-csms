@@ -87,7 +87,7 @@
     argv: >-
       {{ [ocpp_csms_release_venv + '/bin/python', '-m', 'ocpp_csms.mcp_manifest',
           'render', '--executable', ocpp_csms_mcp_release_command,
-          '--revision', ocpp_csms_mcp_revision.stdout, '--data-dir', ocpp_csms_service_data_dir,
+          '--revision', ocpp_csms_release_full_revision, '--data-dir', ocpp_csms_service_data_dir,
           '--mode', ('execute' if ocpp_csms_mcp_effective_execute | bool else 'read')]
          + (['--deployment-checkout', ocpp_csms_mcp_deployment_checkout,
              '--deployment-revision', ocpp_csms_mcp_deployment_revision]

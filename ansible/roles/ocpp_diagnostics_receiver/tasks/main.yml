@@ -10,7 +10,7 @@
   ansible.builtin.file:
     path: /var/lib/ocpp-csms/diagnostics
     state: directory
-    owner: "{{ ansible_user_id }}"
+    owner: "{{ ocpp_csms_service_user }}"
     group: www-data
     mode: "2770"
 - name: Grant inherited upload ACL
@@ -32,7 +32,8 @@
       Type=simple
       User={{ ansible_user_id }}
       Group=www-data
-      ExecStart={{ ansible_env.HOME }}/.local/share/ocpp-csms/current/venv/bin/python -m ocpp_csms.diagnose_receiver
+      Environment="HOME={{ ocpp_csms_service_home }}"
+      ExecStart="{{ ocpp_csms_runtime_python }}" -m ocpp_csms.diagnose_receiver
       NoNewPrivileges=true
       PrivateTmp=true
       ProtectSystem=strict

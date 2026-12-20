@@ -4,7 +4,7 @@
   hosts: all
   gather_facts: true
   vars:
-    ocpp_install_prefix: "{{ ansible_env.HOME }}/.local/share/ocpp-csms"
+    ocpp_install_prefix: "{{ ocpp_csms_prefix }}"
     ocpp_uninstall_units:
       # Stop the activation socket before its service; neither can survive release removal.
       - ocpp-csms-diagnose.socket
@@ -23,6 +23,12 @@
         that:
           - ansible_user_id != 'root'
           - ansible_user_uid | int != 0
+
+    - name: Resolve shared CSMS deployment context
+      ansible.builtin.include_role:
+        name: ocpp_csms
+        tasks_from: identity
+        public: true
 
     - name: Inspect private diagnostics nginx site before uninstall mutations
       become: true
@@ -164,13 +170,13 @@
     - name: Withdraw CSMS-owned provider before uninstalling its release
       become: true
       ansible.builtin.file:
-        path: /etc/gway-mcp-providers/ocpp.json
+        path: "{{ ocpp_csms_mcp_manifest_path }}"
         state: absent
 
     - name: Remove CSMS-owned persisted provider policy
       become: true
       ansible.builtin.file:
-        path: /etc/ocpp-csms-mcp-policy.json
+        path: "{{ ocpp_csms_mcp_policy_path }}"
         state: absent
 
     - name: Inspect managed systemd units
@@ -301,8 +307,8 @@
         path: "{{ item }}"
         state: absent
       loop:
-        - /etc/ocpp-csms/exposure.toml
-        - /etc/ocpp-csms/diagnostics-https.json
+        - "{{ ocpp_csms_config_dir }}/exposure.toml"
+        - "{{ ocpp_csms_config_dir }}/diagnostics-https.json"
 
     - name: Clear nginx uninstall checkpoint only after successful convergence
       become: true
@@ -336,7 +342,7 @@
       become: true
       ansible.builtin.command:
         argv:
-          - "{{ ocpp_install_prefix }}/current/venv/bin/python"
+          - "{{ ocpp_csms_runtime_python }}"
           - -m
           - ocpp_discover.lifecycle
           - remove

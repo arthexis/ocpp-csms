@@ -121,3 +121,14 @@ def test_no_probe_is_not_accepted_with_explicit_diagnostics(owner_lock_env):
     )
     assert result.returncode == 2
     assert "Use --diagnostics" in result.stderr
+
+def test_shared_receiver_check_and_probe_boundaries():
+    install = (ROOT / "ansible/playbooks/install.yml").read_text()
+    private = (ROOT / "ansible/tasks/private-diagnostics.yml").read_text()
+    verify = (ROOT / "ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml").read_text()
+    assert "ocpp_diagnostics_verify_protocol: false" in install
+    assert "ocpp_diagnostics_verify_protocol | default(true) | bool" in verify
+    assert "private_diagnostics_auto.py" in private
+    assert '"ip", "-j", "neigh"' not in private
+    assert private.index("Verify shared diagnostic receiver") < private.index("  rescue:")
+    assert private.index("  rescue:") < private.index("Publish HTTPS configuration")

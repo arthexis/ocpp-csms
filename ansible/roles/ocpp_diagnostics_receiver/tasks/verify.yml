@@ -1,0 +1,26 @@
+---
+- name: Verify diagnostic receiver socket is enabled and listening
+  become: true
+  ansible.builtin.command:
+    argv: [systemctl, "{{ item }}", ocpp-csms-diagnose.socket]
+  loop: [is-enabled, is-active]
+  changed_when: false
+
+- name: Confirm socket activation serves the receiver HTTP protocol
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import socket
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(10)
+            sock.connect("/run/ocpp-csms-diagnose.sock")
+            sock.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            with sock.makefile("rb") as reader:
+                response = reader.readline(256)
+        if not response.startswith(b"HTTP/1.1 405 "):
+            raise SystemExit("diagnose receiver did not respond with HTTP 405")
+  changed_when: false
+  when: ocpp_diagnostics_verify_protocol | default(true) | bool

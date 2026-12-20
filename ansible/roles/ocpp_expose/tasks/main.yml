@@ -1,4 +1,10 @@
 ---
+- name: Resolve shared CSMS deployment context
+  ansible.builtin.include_role:
+    name: ocpp_csms
+    tasks_from: identity
+    public: true
+
 - name: Reject retired appliance development mode
   ansible.builtin.assert:
     that: ocpp_csms_dev is not defined
@@ -265,30 +271,10 @@
         name: nginx
         state: reloaded
         enabled: true
-    - name: Verify diagnostic receiver socket is enabled and listening
-      become: true
-      ansible.builtin.command:
-        argv: [systemctl, is-active, ocpp-csms-diagnose.socket]
-      register: ocpp_expose_diagnose_socket_state
-      changed_when: false
-      failed_when: ocpp_expose_diagnose_socket_state.stdout | trim != 'active'
-
-    - name: Confirm socket activation serves the receiver HTTP protocol
-      become: true
-      ansible.builtin.command:
-        argv:
-          - /usr/bin/python3
-          - -c
-          - |
-            import socket
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(10)
-                sock.connect("/run/ocpp-csms-diagnose.sock")
-                sock.sendall(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-                response = sock.recv(256)
-            if not response.startswith(b"HTTP/1.1 405 "):
-                raise SystemExit("diagnose receiver did not respond with HTTP 405")
-      changed_when: false
+    - name: Verify shared diagnostic receiver
+      ansible.builtin.include_role:
+        name: ocpp_diagnostics_receiver
+        tasks_from: verify
 
   rescue:
     - name: Restore previous nginx site
@@ -326,7 +312,7 @@
 - name: Publish configured HTTPS diagnostic endpoint
   become: true
   ansible.builtin.copy:
-    dest: /etc/ocpp-csms/diagnostics-https.json
+    dest: "{{ ocpp_csms_config_dir }}/diagnostics-https.json"
     content: "{{ {'hostname': ocpp_csms_expose} | to_json }}"
     owner: root
     group: root
@@ -335,7 +321,7 @@
 - name: Save authoritative exposure selection
   become: true
   ansible.builtin.copy:
-    dest: /etc/ocpp-csms/exposure.toml
+    dest: "{{ ocpp_csms_config_dir }}/exposure.toml"
     content: "hostname = {{ ocpp_csms_expose | to_json }}\n"
     owner: root
     group: root

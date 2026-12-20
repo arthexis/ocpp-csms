@@ -1,0 +1,118 @@
+---
+# Resolve the full revision once; the short identifier must match the
+# unambiguous Git abbreviation used by existing immutable-release consumers.
+- name: Resolve full and short release revision from controller checkout
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - -I
+      - -c
+      - |
+        import json
+        import re
+        import subprocess
+        import sys
+
+        def revision(*args):
+            return subprocess.check_output(["git", "-C", sys.argv[1], "rev-parse", *args],
+                                           text=True).strip()
+        full = revision("HEAD")
+        short = revision("--short=12", full)
+        if not re.fullmatch("[0-9a-f]{40}", full) or short != full[:12]:
+            raise SystemExit("ambiguous or unsupported immutable release identifier")
+        print(json.dumps({"full": full, "short": short}))
+      - "{{ ocpp_csms_controller_source_dir }}"
+  delegate_to: localhost
+  register: ocpp_csms_release_revision
+  changed_when: false
+
+- name: Capture immutable release identifier
+  ansible.builtin.set_fact:
+    ocpp_csms_release_id: "{{ (ocpp_csms_release_revision.stdout | from_json).short }}"
+    ocpp_csms_release_full_revision: "{{ (ocpp_csms_release_revision.stdout | from_json).full }}"
+
+- name: Resolve durable provider policy before release preparation
+  ansible.builtin.include_tasks: mcp_policy.yml
+
+- name: Create OCPP CSMS base directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ ocpp_csms_prefix }}"
+    - "{{ ocpp_csms_data_dir }}"
+    - "{{ ocpp_csms_releases_dir }}"
+    - "{{ ocpp_csms_builds_dir }}"
+    - "{{ ocpp_csms_candidate_dir }}"
+
+# Existing releases are immutable: validate actual files and imports, never markers.
+- name: Inspect immutable release directory
+  ansible.builtin.stat:
+    path: "{{ ocpp_csms_release_dir }}"
+    follow: false
+  register: ocpp_csms_release_directory
+
+- name: Reject non-directory immutable release without modifying it
+  ansible.builtin.assert:
+    that:
+      - ocpp_csms_release_directory.stat.isdir | default(false)
+      - not (ocpp_csms_release_directory.stat.islnk | default(false))
+    fail_msg: Existing immutable release is not an ordinary directory.
+  when: ocpp_csms_release_directory.stat.exists | default(false)
+
+- name: Build missing immutable release
+  ansible.builtin.include_tasks: release_build.yml
+  when: not (ocpp_csms_release_directory.stat.exists | default(false))
+
+- name: Verify release wheel dependency compatibility before service cutover
+  ansible.builtin.command:
+    argv:
+      - "{{ ocpp_csms_release_venv }}/bin/python"
+      - -I
+      - -m
+      - pip
+      - check
+  changed_when: false
+
+# Existing releases are validated without installing, repairing or modifying
+# packages. New releases must pass the identical gate before writer handoff.
+- name: Verify immutable release owns its runtime and dependencies
+  ansible.builtin.command:
+    argv:
+      - "{{ ocpp_csms_release_venv }}/bin/python"
+      - -I
+      - -B
+      - -c
+      - |
+        import importlib.metadata
+        import pathlib
+        import sys
+        import sysconfig
+
+        import ocpp
+        import ocpp_csms
+        import websockets
+
+        root = pathlib.Path(sys.argv[1]).resolve(strict=True)
+        if pathlib.Path(sys.prefix).resolve() != root:
+            raise SystemExit("unexpected release Python prefix")
+        purelib = pathlib.Path(sysconfig.get_path("purelib"))
+        link = purelib / "ocpp_csms_dependencies.pth"
+        if not purelib.resolve().is_relative_to(root) or link.exists() or link.is_symlink():
+            raise SystemExit("release uses external or legacy dependency indirection")
+        for module in (ocpp, ocpp_csms, websockets):
+            if not pathlib.Path(module.__file__).resolve().is_relative_to(root):
+                raise SystemExit(f"runtime module outside immutable release: {module.__name__}")
+        for dist in importlib.metadata.distributions():
+            if not pathlib.Path(dist.locate_file("")).resolve().is_relative_to(root):
+                raise SystemExit("runtime distribution outside immutable release")
+        if not importlib.metadata.version("ocpp-csms"):
+            raise SystemExit("application distribution missing")
+      - "{{ ocpp_csms_release_venv }}"
+  changed_when: false
+
+- name: Verify immutable release command
+  ansible.builtin.command:
+    argv: ["{{ ocpp_csms_release_command }}", --help]
+  changed_when: false

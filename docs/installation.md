@@ -293,3 +293,30 @@ read access. A dispatch or staging result is not activation evidence.
 
 Field simulator and external WSS acceptance are separate operator-authorized
 tests; do not run them against production data or chargers as part of PR CI.
+
+
+### Immutable runtime and deployment ownership
+
+New releases contain a single self-contained runtime venv under
+`releases/<revision>/venv`. The application wheel's metadata resolves runtime
+dependencies; developer extras stay in local development installations. The
+reusable build venv is keyed by the project's `build-system.requires`, Python
+version and architecture. The deployment controller requires Python 3.11+
+to read TOML metadata using the standard library; the application wheel's
+supported Python versions are unchanged. On every stage/reuse, before any
+writer cutover, validate `pip check`, the release-owned distribution/import
+paths, CLI and existing Reports consumer access. A failed stage is not a
+repair instruction; inspect the inactive release and use the guarded prune
+procedure. Historical releases, including their dependency venvs and .pth
+references, are not rewritten or deleted by this layout change.
+
+The deployment identity is the effective non-root POSIX account and its
+passwd home, not an inherited HOME or USER. Install, Discover, exposure,
+diagnostics, MCP read-registration and uninstall share the CSMS role's
+canonical paths. Runtime storage follows the actual writer, not the current
+release pointer or a prepared schema directory. The shell prune root uses
+the same passwd home as the canonical owner lock. Normal bootstrap verifies
+the diagnostic socket is enabled and active without activating its service
+or issuing a charger query; private/public ingress additionally checks the
+local receiver protocol before publishing the respective configuration. See
+[network ownership and offline handoff](deployment-ownership.md).

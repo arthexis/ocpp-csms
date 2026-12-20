@@ -5,15 +5,14 @@ The Ansible CI separately validates the role syntax.
 """
 from pathlib import Path
 
-ROLE = Path(__file__).resolve().parents[2] / "ansible/roles/ocpp_csms/tasks/main.yml"
+ROLE = Path(__file__).resolve().parents[2] / "ansible/roles/ocpp_csms/tasks/persistent_config.yml"
 
 
 def test_tls_provisioning_does_not_overwrite_credential_content():
     source = ROLE.read_text(encoding="utf-8")
     section = source.split("- name: Prepare persistent OCPP CSMS TLS directories", 1)[1]
-    section = section.split("- name: Render candidate OCPP CSMS systemd unit", 1)[0]
     assert "state: directory" in section
-    assert 'path: "/etc/ocpp-csms/tls"' in section
+    assert 'path: "{{ ocpp_csms_config_dir }}/tls"' in section
     assert 'mode: "0700"' in section
     assert "state: file" in section
     assert 'mode: "0600"' in section

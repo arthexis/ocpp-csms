@@ -1,0 +1,62 @@
+---
+# Verify actual Reports identity even on an already staged release; grant only
+# release-scoped traversal/read access, never TLS, storage or the build cache.
+- name: Detect existing Reports ingestion identity
+  ansible.builtin.command:
+    argv: [getent, passwd, ocpp-reports]
+  register: ocpp_csms_reports_account
+  changed_when: false
+  failed_when: ocpp_csms_reports_account.rc not in [0, 2]
+  no_log: true
+
+- name: Ensure candidate runtime remains readable by Reports
+  when: ocpp_csms_reports_account.rc == 0
+  block:
+    - name: Check candidate runtime as the Reports identity
+      become: true
+      become_user: ocpp-reports
+      ansible.builtin.command:
+        argv:
+          - "{{ ocpp_csms_release_venv }}/bin/python"
+          - -c
+          - >-
+            import ocpp_csms, websockets, subprocess, sys;
+            subprocess.run([sys.argv[1], '--help'], check=True,
+            stdout=subprocess.DEVNULL)
+          - "{{ ocpp_csms_release_command }}"
+      environment:
+        PYTHONDONTWRITEBYTECODE: "1"
+      register: ocpp_csms_reports_runtime_probe
+      changed_when: false
+      failed_when: false
+
+    - name: Repair only candidate runtime access when needed
+      when: ocpp_csms_reports_runtime_probe.rc | default(1) != 0
+      block:
+        # acl is already installed by the appliance package preflight.
+        # A direct role invocation without it must fail closed.
+        # The Reports role already owns home/prefix traversal. Only add
+        # traversal within this release, never change home or TLS permissions.
+        - name: Grant Reports traversal of candidate release directory
+          ansible.builtin.command:
+            argv: [setfacl, -m, "u:ocpp-reports:--x", "{{ ocpp_csms_release_dir }}"]
+
+        - name: Grant Reports read and traversal of candidate runtime
+          ansible.builtin.command:
+            argv: [setfacl, -R, -P, -m, "u:ocpp-reports:rX", "{{ ocpp_csms_release_venv }}"]
+
+        - name: Require candidate runtime and dependency imports as Reports
+          become: true
+          become_user: ocpp-reports
+          ansible.builtin.command:
+            argv:
+              - "{{ ocpp_csms_release_venv }}/bin/python"
+              - -c
+              - >-
+                import ocpp_csms, websockets, subprocess, sys;
+                subprocess.run([sys.argv[1], '--help'], check=True,
+                stdout=subprocess.DEVNULL)
+              - "{{ ocpp_csms_release_command }}"
+          environment:
+            PYTHONDONTWRITEBYTECODE: "1"
+          changed_when: false

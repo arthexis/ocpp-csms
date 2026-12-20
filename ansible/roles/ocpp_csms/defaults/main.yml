@@ -1,6 +1,6 @@
 ---
-ocpp_csms_prefix: "{{ ansible_env.HOME }}/.local/share/ocpp-csms"
-ocpp_csms_data_dir: "{{ ansible_env.HOME }}/ocpp-csms-data"
+ocpp_csms_prefix: "{{ ocpp_csms_service_home }}/.local/share/ocpp-csms"
+ocpp_csms_data_dir: "{{ ocpp_csms_service_home }}/ocpp-csms-data"
 ocpp_csms_host: "0.0.0.0"
 ocpp_csms_port: 9000
 ocpp_csms_service_name: "ocpp-csms.service"
@@ -8,12 +8,7 @@ ocpp_csms_command_path: "/usr/local/bin/ocpp-csms"
 
 ocpp_csms_stage_only: false
 
-ocpp_csms_build_requirements:
-  - "setuptools>=68"
-ocpp_csms_runtime_dependencies:
-  - "websockets>=12,<14"
-  - "ocpp>=0.26,<1"
-
+# Build requirements are read from pyproject.toml on the controller.
 ocpp_csms_build_key: >-
   {{
     (
@@ -26,19 +21,8 @@ ocpp_csms_builds_dir: "{{ ocpp_csms_prefix }}/builds"
 ocpp_csms_build_dir: "{{ ocpp_csms_builds_dir }}/{{ ocpp_csms_build_key }}"
 ocpp_csms_build_venv: "{{ ocpp_csms_build_dir }}/venv"
 
-ocpp_csms_dependency_key: >-
-  {{
-    (
-      ocpp_csms_runtime_dependencies | join('|')
-      ~ '|python=' ~ ansible_facts.python.version.major ~ '.' ~ ansible_facts.python.version.minor
-      ~ '|arch=' ~ ansible_facts.architecture
-      ~ '|release=' ~ ocpp_csms_release_id
-    ) | hash('sha256')
-  }}
-# Keep new runtime dependency venvs under their owning immutable release.
-# Old shared cache roots remain untouched for already-installed releases.
-ocpp_csms_dependency_dir: "{{ ocpp_csms_release_dir }}/dependencies/{{ ocpp_csms_dependency_key }}"
-ocpp_csms_dependency_venv: "{{ ocpp_csms_dependency_dir }}/venv"
+# Runtime wheel and its dependencies live entirely in the release venv.
+# Historical shared and release-local dependency trees are never mutated.
 
 # Source location on the Ansible controller. Local bootstrap installs directly
 # from this checkout; remote execution copies package inputs to the target.
@@ -69,6 +53,8 @@ ocpp_csms_service_path: "/etc/systemd/system/{{ ocpp_csms_service_name }}"
 ocpp_csms_candidate_dir: "{{ ocpp_csms_prefix }}/candidate"
 ocpp_csms_candidate_service_path: "{{ ocpp_csms_candidate_dir }}/{{ ocpp_csms_service_name }}"
 ocpp_csms_runtime_command: "{{ ocpp_csms_current_link }}/venv/bin/ocpp-csms"
+ocpp_csms_runtime_python: "{{ ocpp_csms_current_link }}/venv/bin/python"
+ocpp_csms_config_dir: /etc/ocpp-csms
 
 # Verify locally even when CSMS listens on all interfaces.
 ocpp_csms_verify_host: "{{ '127.0.0.1' if ocpp_csms_host in ['0.0.0.0', '::'] else ocpp_csms_host }}"

@@ -10,21 +10,28 @@ from __future__ import annotations
 import argparse
 import ipaddress
 import json
+import os
+import pwd
+import shutil
 import subprocess
 from pathlib import Path
 
 
-def service_data_dir(pid: int, proc_root: Path = Path("/proc")) -> str:
-    if pid <= 0:
-        raise ValueError("CSMS must be running")
-    argv = (proc_root / str(pid) / "cmdline").read_bytes().split(b"\0")
-    args = [v.decode("utf-8") for v in argv if v]
-    for idx, arg in enumerate(args):
-        if arg == "--data-dir" and idx + 1 < len(args):
-            return args[idx + 1]
-        if arg.startswith("--data-dir="):
-            return arg.split("=", 1)[1]
-    raise ValueError("CSMS service has no --data-dir argument")
+def default_storage_root() -> str:
+    return str(Path(pwd.getpwuid(os.geteuid()).pw_dir) / "ocpp-csms-data")
+
+
+def active_writer_storage(cli: str, service: str, storage_root: str) -> str:
+    """Use the installed runtime's shared read-only live writer authority."""
+    python = Path(shutil.which(cli) or cli).resolve().with_name("python")
+    result = json.loads(subprocess.check_output(
+        [str(python), "-I", "-m", "ocpp_csms.active_storage",
+         "--service", service, "--storage-root", storage_root],
+        text=True, timeout=8))
+    active = result.get("active")
+    if not isinstance(active, str) or not Path(active).is_absolute():
+        raise ValueError("CSMS must have an authoritative active schema")
+    return active
 
 
 def parse_domain_config(content: str) -> str:
@@ -48,14 +55,12 @@ def choose_server_ip(domain: str, local_ips: list[str]) -> str:
     return str(target)
 
 
-def discover(cli: str, peer: str, proc_root: Path = Path("/proc")) -> dict[str, str]:
+def discover(cli: str, peer: str, *, storage_root: str,
+             service: str = "ocpp-csms.service") -> dict[str, str]:
     peer_ip = ipaddress.IPv4Address(peer)
     if not peer_ip.is_private or peer_ip.is_loopback:
         raise ValueError("charger peer is not a private host")
-    pid = int(subprocess.check_output(
-        ["systemctl", "show", "ocpp-csms.service", "-p", "MainPID", "--value"],
-        text=True, timeout=8).strip())
-    data_dir = service_data_dir(pid, proc_root)
+    data_dir = active_writer_storage(cli, service, storage_root)
     status = json.loads(subprocess.check_output(
         [cli, "--data-dir", data_dir, "status", "-j"],
         text=True, timeout=12))
@@ -79,9 +84,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True, help="Installed ocpp-csms executable")
     parser.add_argument("--charger-ip", required=True)
+    parser.add_argument("--service", default="ocpp-csms.service")
+    parser.add_argument("--storage-root", default=default_storage_root())
     args = parser.parse_args()
     try:
-        print(json.dumps(discover(args.cli, args.charger_ip), sort_keys=True))
+        print(json.dumps(discover(args.cli, args.charger_ip, storage_root=args.storage_root, service=args.service), sort_keys=True))
     except (ValueError, KeyError, IndexError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         parser.error(f"cannot establish private diagnostic endpoint: {exc}")
 

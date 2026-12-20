@@ -205,3 +205,11 @@ def test_boot_readiness_wait_retries_transient_mainpid(tmp_path):
         assert storage_contract.main(["--data-dir", str(active), "--wait-seconds", "30"]) == 0
     assert validate.call_count == 2
     sleep.assert_called_once()
+
+def test_main_uses_selected_systemd_service(tmp_path):
+    _, active, _, _, _ = _fixture(tmp_path)
+    response = CompletedProcess(["systemctl"], 0, stdout="123\n")
+    with patch.object(storage_contract.subprocess, "run", return_value=response) as run, \
+         patch.object(storage_contract, "validate_storage", return_value=active):
+        assert storage_contract.main(["--data-dir", str(active), "--service", "custom-csms.service"]) == 0
+    assert run.call_args.args[0][2] == "custom-csms.service"
