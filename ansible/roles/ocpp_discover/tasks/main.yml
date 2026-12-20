@@ -146,6 +146,24 @@
     fail_msg: >-
       Stable OCPP Discover command does not resolve to the active current release.
 
+# Capture the pre-install footprint before creating directories or nftables
+# integration. Missing policy alone does not distinguish legacy from fresh.
+- name: Inspect existing Discover unit
+  become: true
+  ansible.builtin.stat:
+    path: "{{ ocpp_discover_service_path }}"
+  register: ocpp_discover_live_unit
+
+- name: Inspect preexisting Discover state directories
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ ocpp_discover_persistent_dir }}"
+    - "{{ ocpp_discover_runtime_dir }}"
+    - "{{ ocpp_discover_lifecycle_path | dirname }}"
+  register: ocpp_discover_prior_state
+
 - name: Ensure OCPP Discover persistent state directory exists
   become: true
   ansible.builtin.file:
@@ -199,12 +217,15 @@
   register: ocpp_discover_lifecycle_record
   when: ocpp_discover_lifecycle_file.stat.exists
 
-- name: Resolve Discover lifecycle (resident only for unconfigured hosts)
+- name: Resolve explicit, recorded, legacy or fresh Discover lifecycle
   ansible.builtin.set_fact:
     ocpp_discover_effective_lifecycle: >-
       {{ ocpp_discover_lifecycle if (ocpp_discover_lifecycle | length > 0)
          else ((ocpp_discover_lifecycle_record.content | b64decode | trim)
-               if ocpp_discover_lifecycle_file.stat.exists else 'resident') }}
+               if ocpp_discover_lifecycle_file.stat.exists
+               else ('resident' if (ocpp_discover_live_unit.stat.exists
+                     or (ocpp_discover_prior_state.results | selectattr('stat.exists') | list | length > 0))
+                     else 'on_demand')) }}
 
 - name: Validate effective Discover lifecycle
   ansible.builtin.assert:
@@ -243,12 +264,6 @@
       - verify
       - "{{ ocpp_discover_candidate_service_path }}"
   changed_when: false
-
-- name: Inspect existing Discover unit
-  become: true
-  ansible.builtin.stat:
-    path: "{{ ocpp_discover_service_path }}"
-  register: ocpp_discover_live_unit
 
 - name: Quiesce existing Discover before installing on-demand policy
   become: true
