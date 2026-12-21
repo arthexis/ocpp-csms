@@ -28,20 +28,29 @@ charger_network_adopt_existing: false
 Run with an explicit inventory/limit and `--check` first. The check is a read-only
 preflight, not a prediction of all changed files. For an existing manual pilot,
 explicitly set `charger_network_adopt_existing=true` after backing up the live
-configuration. 002 and 005 use different peer addresses and MACs; only 002 should
-initially opt into the ping compatibility rule. 001 without an associated
-charger should remain disabled; no service or firewall changes are made.
+configuration. 002 and 005 use different peer addresses and MACs. Leave ping
+compatibility false for NTP; 002 was observed exchanging NTP with external
+ICMP blocked. 001 without an associated charger should remain disabled; no
+service or firewall changes are made.
 
 The isolated resolver answers the pinned Collector IPv4 and, when enabled,
-maps the observed NTP hostname to the local responder. Other queries fail
-closed. The Collector IP is pinned intentionally: reconcile the policy with
-an explicitly approved current DNS answer before an address change. IP/port
+maps all four `0.pool.ntp.org` through `3.pool.ntp.org` IPv4 names to the
+local responder. Other queries fail closed. The complete set matters for
+clients that resolve all four names before sending NTP. The Collector IP is
+pinned intentionally: reconcile the policy with an explicitly approved current
+DNS answer before an address change. IP/port
 filtering is not TLS SNI enforcement; no unrelated HTTPS host should be assumed
 isolated if it shares the same public IP. DNS logs are in
 `journalctl -u ocpp-charger-dns.service`, NTP logs in
 `journalctl -u ocpp-charger-ntp.service`. The SNTP responder relies on
-the host's synchronized clock, including IPv6 upstream references, and
-withholds replies if unsynchronized/stale. It is not a general NTP daemon.
+the host's synchronized clock and the systemd-timesyncd D-Bus NTPMessage
+and ServerAddress properties (via busctl JSON). It reports the measured
+upstream round-trip delay, inherited root delay and dispersion, offset,
+jitter and conservative age allowance. A short cache and bounded request
+bursts keep simultaneous queries inexpensive, while Linux kernel receive
+timestamps (the time64 socket ABI, checked at install time) preserve the actual
+arrival time of queued packets. It withholds replies if unsynchronized, stale
+or upstream timing evidence is invalid. It is not a general NTP daemon.
 
 Rollback: keep the Ansible backup filenames and the previous live table saved
 in `/var/lib/ocpp-charger-network/firewall.previous.nft`. On an idle charger,
