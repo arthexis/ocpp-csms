@@ -120,6 +120,24 @@
       loop: [/usr/sbin/dnsmasq, /usr/sbin/nft, /usr/bin/python3]
       changed_when: false
 
+    - name: Require the systemd D-Bus client for local NTP
+      ansible.builtin.command:
+        argv: [test, -x, /usr/bin/busctl]
+      when: charger_network_ntp | default(true) | bool
+      changed_when: false
+
+    - name: Require kernel receive timestamps before installing local NTP
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import socket
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_TIMESTAMPNS_NEW", 64), 1)
+      when: charger_network_ntp | default(true) | bool
+      changed_when: false
+
     - name: Create private state directory
       ansible.builtin.file:
         path: /var/lib/ocpp-charger-network
