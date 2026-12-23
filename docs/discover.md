@@ -17,6 +17,30 @@ Compare expected adaptation, persistent configuration and current evidence.
 Do not clear a receipt because a charger is absent. Escalate foreign rules,
 ambiguous session proof or storage mismatch; see [recovery](recovery.md).
 
+### Inventory before a lifecycle change
+
+Run the standalone check locally on the target from a trusted checkout, or
+pass the script on standard input to an existing maintenance session with
+Python 3. No package installation or service changes are required.
+
+```sh
+python3 scripts/discover_inventory.py
+```
+
+Exit 0 means the recorded policy and selected systemd properties match the
+standard idle on-demand setup. Commissioning is disabled and boot restore
+is enabled. Both are inactive oneshots without automatic restart. Exit 1
+lists fields to review in the JSON output, including missing evidence,
+unexpected unit paths, drop-ins and pending reloads. Check permissions and
+local overrides before interpreting drift. A missing marker on an existing
+installation needs investigation. Never infer a fresh install from it.
+
+This snapshot cannot prove unit contents, ownership or a successful boot.
+Check both unit definitions and ownership, the current boot journal for
+restore, the proven address receipt and actual network rules. Correlate a
+natural charger reconnect with fresh OCPP traffic and Reports health.
+Record any missing evidence. Do not restart or commission for this check.
+
 ## OCPP Discover
 
 OCPP Discover is the network-adaptation tool for chargers whose configured plaintext OCPP endpoint cannot easily be changed. Fresh installations default to the finite on-demand lifecycle; existing installations retain their recorded policy.
