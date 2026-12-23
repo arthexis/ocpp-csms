@@ -60,8 +60,8 @@ non-listener ports in wired mode. Remove any existing Discover adaptation
 through the established lifecycle before switching scope or disabling a
 previously persisted redirect. Expiring a probe stops it from admitting new
 TCP connections. Existing conntrack mappings expire with their connections. Prior receipts and owned nftables fragments
-must agree with the configured scope. The service re-observes reconnects for
-that same endpoint and does not retarget it automatically.
+must agree with the configured scope. An explicit commissioning attempt checks reconnects for
+that same endpoint without automatic retargeting.
 
 ## Disposable lab
 
@@ -81,7 +81,7 @@ The client uses the package's BootNotification and OCPP call methods to verify
 accepted boot and connector status. The lab repeats with the corresponding
 endpoint for each topology and checks the exact sessions in the disposable
 active schema. It reconstructs the live redirect both from the saved boot
-fragment and through the restarted Discover process. No Reports process runs
+fragment and through a finite Discover invocation. No Reports process runs
 in the lab.
 
 ## Future physical acceptance on 001 → router → 004

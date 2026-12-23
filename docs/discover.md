@@ -299,8 +299,8 @@ leave the link unchanged. Pair the source with a known static charger address or
 single-address DHCP pool. For an unassigned target in the same static charger subnet, Discover
 waits for repeated ARP from the configured charger, checks for duplicate
 ownership and temporarily adds a labeled /32 to the Pi's charger interface.
-It removes that alias if the attempt fails. With a proven receipt, restart
-reconciliation restores that exact alias on the same link after another
+It removes that alias if the attempt fails. With a proven receipt, boot
+restoration restores that exact alias on the same link after another
 duplicate check. It never renumbers the charger or the Pi's primary address. Existing TCP/80 policy still applies. The probe
 does not redirect a port in use by a local listener, and writes persistent
 state only after matching the fresh WebSocket and OCPP session. Without
@@ -347,11 +347,12 @@ proof of WSS, OCPP, or a successful charger connection. Missing/encrypted SNI
 cannot be recovered; IPv6, pcapng, and IP-fragment reassembly are not yet
 supported.
 
-### Reconciliation
+### Changed endpoints
 
-Once an adaptation is proven, charger absence never authorizes mutation. Discover waits passively for evidence.
-
-Positive contradictory plaintext endpoint evidence may trigger reconciliation only when charging is inactive. Reconciliation changes only Discover-owned networking, requires fresh reconnect/OCPP proof, and restores the previous proven adaptation if proof fails.
+Commissioning validates an existing adaptation against its recorded scope.
+A missing charger or a different endpoint never triggers automatic retargeting.
+Review the receipt, network ownership and active sessions before scheduling
+a new commissioning attempt. Preserve the last proven state for recovery.
 
 ### Discover ownership
 
@@ -362,6 +363,8 @@ Discover owns only:
 /var/lib/ocpp-discover/discovered.json
 /run/ocpp-discover/
 /etc/systemd/system/ocpp-discover.service
+/etc/systemd/system/ocpp-discover-restore.service
+/etc/ocpp-discover/lifecycle-mode
 ```
 
 Runtime discovery never edits the global `/etc/nftables.conf` file and never flushes or replaces unrelated nftables state.

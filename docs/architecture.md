@@ -16,7 +16,7 @@ This document records the behaviors that operators and agents must understand be
 - Reject downgrades before changing deployed state. Rollback of a newly introduced schema is only safe before new evidence is committed; after that, preserve the new evidence and investigate rather than blindly restoring older state.
 - Transaction IDs may restart across schema databases: reports must use schema, transaction ID, and charger identity together rather than transaction ID alone.
 - Deployment must be checked against the actual installed commit, unit and live writer, not just the latest GitHub SHA or a prepared schema directory. Re-running an unchanged commit is intended to be idempotent.
-- For a storage-directory change, Ansible quiesces active Discover before the writer handoff; same-schema release changes do not require this additional quiescence. The two-service handoff is not atomic. A pre-writer failure can restore the prior service and Discover when safe; once a candidate writer might have started, automatic rollback is forbidden and recovery is **forward repair**, preserving evidence.
+- Ansible checks that commissioning and boot restore are idle before release convergence and again before stopping the writer. A pre-writer failure can restore the prior CSMS service without launching commissioning. Once a candidate writer might have started, recovery requires **forward repair** to preserve evidence.
 
 ## Transaction and recovery semantics
 
@@ -87,6 +87,8 @@ Shared appliance state/integration:
 ~/ocpp-csms-data/
 /etc/systemd/system/ocpp-csms.service
 /etc/systemd/system/ocpp-discover.service
+/etc/systemd/system/ocpp-discover-restore.service
+/etc/ocpp-discover/lifecycle-mode
 /etc/ocpp-discover/nftables.conf
 /var/lib/ocpp-discover/discovered.json
 /run/ocpp-discover/
