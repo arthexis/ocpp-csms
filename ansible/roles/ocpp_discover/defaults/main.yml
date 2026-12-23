@@ -32,7 +32,4 @@ ocpp_discover_duplicate_recovery: []
 ocpp_discover_wired_scope: []
 ocpp_discover_wired_auto: false
 
-# Empty preserves recorded policy; unmarked legacy installs stay resident,
-# and a genuinely new Discover installation records on_demand before provisioning.
-ocpp_discover_lifecycle: ""
 ocpp_discover_lifecycle_path: /etc/ocpp-discover/lifecycle-mode

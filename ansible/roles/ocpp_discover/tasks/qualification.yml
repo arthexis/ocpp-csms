@@ -1,0 +1,78 @@
+---
+# Capture the pre-install footprint before creating directories or nftables
+# integration. Missing policy alone does not distinguish legacy from fresh.
+- name: Inspect existing Discover unit
+  become: true
+  ansible.builtin.stat:
+    path: "{{ ocpp_discover_service_path }}"
+  register: ocpp_discover_live_unit
+
+- name: Inspect preexisting Discover state
+  become: true
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ ocpp_discover_persistent_dir }}"
+    - "{{ ocpp_discover_runtime_dir }}"
+    - /etc/ocpp-discover/nftables.conf
+    - /etc/systemd/system/ocpp-discover-restore.service
+  register: ocpp_discover_prior_state
+
+- name: Inspect recorded Discover lifecycle policy
+  become: true
+  ansible.builtin.stat:
+    path: "{{ ocpp_discover_lifecycle_path }}"
+    follow: false
+  register: ocpp_discover_lifecycle_file
+
+- name: Require an owned regular Discover marker
+  ansible.builtin.assert:
+    that:
+      - ocpp_discover_lifecycle_file.stat.isreg | default(false)
+      - ocpp_discover_lifecycle_file.stat.uid == 0
+      - ocpp_discover_lifecycle_file.stat.mode == '0644'
+  when: ocpp_discover_lifecycle_file.stat.exists
+
+- name: Read recorded Discover lifecycle
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ ocpp_discover_lifecycle_path }}"
+  register: ocpp_discover_lifecycle_record
+  when: ocpp_discover_lifecycle_file.stat.exists
+
+- name: Detect unmarked legacy Discover footprint
+  ansible.builtin.set_fact:
+    ocpp_discover_legacy_footprint: >-
+      {{ ocpp_discover_live_unit.stat.exists
+         or (ocpp_discover_prior_state.results | selectattr('stat.exists') | list | length > 0) }}
+
+- name: Reject legacy installations before changing the active runtime
+  ansible.builtin.assert:
+    that:
+      - ocpp_discover_lifecycle is not defined
+      - >-
+        (not ocpp_discover_lifecycle_file.stat.exists and not (ocpp_discover_legacy_footprint | bool))
+        or (ocpp_discover_lifecycle_file.stat.exists and
+            (ocpp_discover_lifecycle_record.content | b64decode | trim) == 'on_demand')
+    fail_msg: >-
+      Discover requires a qualified on-demand installation. Remove retired lifecycle
+      overrides and migrate legacy hosts with the previous dual-mode installer first.
+
+- name: Inspect effective Discover service state
+  ansible.builtin.command:
+    argv: [systemctl, show, "{{ ocpp_discover_service_name }}", -p, LoadState, -p, Type, -p, ActiveState, -p, UnitFileState]
+  register: ocpp_discover_systemd_state
+  changed_when: false
+  failed_when: false
+
+- name: Refuse mismatched or busy Discover units
+  ansible.builtin.assert:
+    that:
+      - >-
+        ('LoadState=not-found' in ocpp_discover_unit_lines and not ocpp_discover_live_unit.stat.exists)
+        or (ocpp_discover_live_unit.stat.exists and 'LoadState=loaded' in ocpp_discover_unit_lines
+            and 'Type=oneshot' in ocpp_discover_unit_lines and 'UnitFileState=disabled' in ocpp_discover_unit_lines
+            and ('ActiveState=inactive' in ocpp_discover_unit_lines or 'ActiveState=failed' in ocpp_discover_unit_lines))
+    fail_msg: Inspect the existing Discover unit and finish any active operation before upgrading.
+  vars:
+    ocpp_discover_unit_lines: "{{ ocpp_discover_systemd_state.stdout_lines }}"

@@ -38,13 +38,13 @@ def test_service_passes_initial_syn_into_discovery(tmp_path, monkeypatch):
     monkeypatch.setattr(service.discover, "run_discovery", lambda **kwargs: calls.append(kwargs) or result())
     monkeypatch.setattr(service.handoff, "_promote_persistent_adaptation", lambda *args, **kwargs: None)
 
-    outcome = service.run_service(
+    outcome = service._wait_then_discover(
         data_dir=tmp_path / "data",
         runtime_dir=tmp_path / "runtime",
         persistent_dir=tmp_path / "persistent",
         interface="enp7s0",
         listen_port=9100,
-        max_cycles=1,
+        grace_seconds=0, arp_seconds=1, tcp_seconds=1, connect_timeout=1,
     )
 
     assert outcome["status"] == "discovered"
@@ -61,13 +61,13 @@ def test_service_preserves_complete_qualified_arp_capture(tmp_path, monkeypatch)
     monkeypatch.setattr(service.discover, "run_discovery", lambda **kwargs: calls.append(kwargs) or result())
     monkeypatch.setattr(service.handoff, "_promote_persistent_adaptation", lambda *args, **kwargs: None)
 
-    service.run_service(
+    service._wait_then_discover(
         data_dir=tmp_path / "data",
         runtime_dir=tmp_path / "runtime",
         persistent_dir=tmp_path / "persistent",
         interface="enp7s0",
         listen_port=9100,
-        max_cycles=1,
+        grace_seconds=0, arp_seconds=1, tcp_seconds=1, connect_timeout=1,
     )
 
     assert calls[0]["initial_evidence"] == first + second

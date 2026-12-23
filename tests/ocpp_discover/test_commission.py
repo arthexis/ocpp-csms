@@ -23,7 +23,7 @@ def test_wired_commission_runs_exactly_one_cycle(profile, monkeypatch):
     monkeypatch.setattr(commission.service, "_run_wired_service",
                         lambda **kw: seen.append(kw) or {"status": "direct", "chargers": ["CP"]})
     assert commission.commission(**profile, wired_auto=True)["status"] == "direct"
-    assert seen[0]["max_cycles"] == 1
+    assert len(seen) == 1
 
 
 def test_direct_commission_defers_without_resident_retry(profile, monkeypatch):

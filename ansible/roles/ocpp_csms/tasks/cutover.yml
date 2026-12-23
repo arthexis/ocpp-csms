@@ -153,53 +153,14 @@
         state: absent
       when: ocpp_csms_mcp_existing.stat.exists | default(false)
 
-    # A running Discover process may observe the retiring database. Stop it
-    # only for effective schema changes, before the old writer is stopped.
-    - name: Check whether Discover is running before schema switch
+    - name: Recheck both finite Discover jobs immediately before writer handoff
       ansible.builtin.command:
-        argv:
-          - systemctl
-          - is-active
-          - --quiet
-          - ocpp-discover.service
-      register: ocpp_csms_discover_before_switch
+        argv: [systemctl, show, "{{ item }}", -p, ActiveState]
+      loop: [ocpp-discover.service, ocpp-discover-restore.service]
+      register: ocpp_csms_discover_idle
       changed_when: false
-      failed_when: false
-      when: ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target
+      failed_when: ocpp_csms_discover_idle.stdout | trim not in ['ActiveState=inactive', 'ActiveState=failed']
 
-    - name: Remember active Discover for pre-writer recovery
-      ansible.builtin.set_fact:
-        ocpp_csms_discover_was_active: "{{ (ocpp_csms_discover_before_switch.rc | default(1)) == 0 }}"
-      when: ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target
-
-    - name: Quiesce Discover before changing CSMS schema
-      become: true
-      ansible.builtin.systemd_service:
-        name: ocpp-discover.service
-        state: stopped
-      when: ocpp_csms_discover_was_active | default(false) | bool
-
-    - name: Inspect Discover after quiescence
-      ansible.builtin.command:
-        argv:
-          - systemctl
-          - is-active
-          - --quiet
-          - ocpp-discover.service
-      register: ocpp_csms_discover_stopped
-      changed_when: false
-      failed_when: false
-      when: ocpp_csms_discover_was_active | default(false) | bool
-
-    - name: Refuse writer handoff while Discover remains active
-      ansible.builtin.assert:
-        that:
-          - ocpp_csms_discover_stopped.rc != 0
-        fail_msg: Discover remained active; refusing schema handoff.
-      when: ocpp_csms_discover_was_active | default(false) | bool
-
-    # Discover may need quiescence on schema change, but that work precedes
-    # the charger-facing CSMS interruption. Start the clock at the stop request.
     - name: Start critical handoff timer
       ansible.builtin.command: date +%s%N
       register: ocpp_csms_handoff_start
@@ -346,18 +307,6 @@
         enabled: true
         state: started
       when:
-        - ocpp_csms_current_state.stat.islnk | default(false)
-        - ocpp_csms_live_service_state.stat.exists | default(false)
-
-    # The rescue's first assertion prevents this after candidate writer start.
-    # Only restore the old Discover process after the previous CSMS is running.
-    - name: Restore prior Discover after safe pre-writer CSMS recovery
-      become: true
-      ansible.builtin.systemd_service:
-        name: ocpp-discover.service
-        state: started
-      when:
-        - ocpp_csms_discover_was_active | default(false) | bool
         - ocpp_csms_current_state.stat.islnk | default(false)
         - ocpp_csms_live_service_state.stat.exists | default(false)
 

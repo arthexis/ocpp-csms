@@ -24,6 +24,13 @@ listens on `0.0.0.0:9000`. Discover is installed whenever `eth0` exists,
 even without a connected charger. Discover redirects supported plaintext
 traffic; it does not terminate TLS.
 
+A normal install refreshes public WSS only from `/etc/ocpp-csms/exposure.toml`.
+If the file is missing, verify the intended site and certificate ownership,
+then run `./deploy.sh --expose HOSTNAME` explicitly to restore the record.
+Review [legacy Discover migration](discover.md#on-demand-lifecycle) before
+upgrading older appliances. Retain historical dependency trees referenced by
+releases or processes and any whose ownership cannot be verified.
+
 The deployment wrapper validates its own options before preparing the owner
 lock or invoking Ansible. Select exactly one primary operation: normal install,
 `--stage-only`, `--expose HOSTNAME`, `--diagnostics`, `--uninstall`, `--prune`,

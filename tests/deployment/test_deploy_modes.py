@@ -234,6 +234,10 @@ def test_install_refreshes_managed_exposure_only_after_success(dispatch, recorde
     result, calls = dispatch.run("--no-private-diag-probe", "--", *tail,
                                  statuses=(0, 0), handoff="13874", isolated=True)
     assert result.returncode == 0, result.stderr
+    if not recorded:
+        assert [playbook(call) for call in calls] == ["install.yml"]
+        assert "Reusing existing public exposure" not in result.stdout
+        return
     assert [playbook(call) for call in calls] == ["install.yml", "expose.yml"]
     assert calls[1][5:] == ["-e", f"ocpp_csms_expose={hostname}",
                             "-e", "ocpp_csms_private_diag_probe=false", *tail]
@@ -242,17 +246,13 @@ def test_install_refreshes_managed_exposure_only_after_success(dispatch, recorde
     assert not timing_path(calls[0]).exists()
 
 
-@pytest.mark.parametrize("failure", ["invalid_record", "multiple_sites"])
-def test_ambiguous_exposure_refuses_install_before_dispatch(dispatch, failure):
+def test_invalid_record_refuses_install_before_dispatch(dispatch):
     legacy_site(dispatch.host, "legacy.example.test")
-    if failure == "invalid_record":
-        persist_exposure(dispatch.host, "invalid..test")
-    else:
-        legacy_site(dispatch.host, "another.example.test")
+    persist_exposure(dispatch.host, "invalid..test")
     result, calls = dispatch.run(isolated=True)
     assert result.returncode == 2, result.stderr
     assert calls == []
-    assert "exposure" in result.stderr or "Multiple managed CSMS nginx sites" in result.stderr
+    assert "exposure" in result.stderr
 
 
 @pytest.mark.parametrize("handoff,expected", [

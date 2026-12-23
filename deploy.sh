@@ -186,8 +186,7 @@ acquire_owner_lock() {
     python3 -I "$lock_helper" verify || exit 2
 }
 
-# Persisted configuration is authoritative; retain the legacy nginx recovery
-# until the remaining fleet has been inspected (epic #428, P1.2).
+# Only refresh a persisted site. Recover explicitly with --expose HOSTNAME.
 configured_exposure() {
     config=/etc/ocpp-csms/exposure.toml
     if [ -f "$config" ]; then
@@ -199,33 +198,7 @@ configured_exposure() {
         printf 'Invalid managed exposure configuration: %s\n' "$config" >&2
         return 2
     fi
-    recover_exposure
-}
-
-# Recover only a canonical managed nginx site, never a generic hostname.
-recover_exposure() {
-    found=
-    count=0
-    for site in /etc/nginx/sites-enabled/*; do
-        hostname=${site##*/}
-        if [ -f "$site" ] && validate_hostname "$hostname" &&
-           [ -L "$site" ] &&
-           [ "$(readlink -f "$site")" = "/etc/nginx/sites-available/$hostname" ] &&
-           grep -Fxq '# No plaintext OCPP: ACME challenge only.' "$site" 2>/dev/null &&
-           grep -Fq "server_name $hostname;" "$site" 2>/dev/null &&
-           grep -Fq '/var/www/ocpp-csms-acme' "$site" 2>/dev/null &&
-           grep -Fq 'proxy_set_header Sec-WebSocket-Protocol' "$site" 2>/dev/null &&
-           grep -Fq 'proxy_pass http://127.0.0.1:' "$site" 2>/dev/null &&
-           [ -f "/etc/letsencrypt/live/$hostname/fullchain.pem" ]; then
-            found=$hostname
-            count=$((count + 1))
-        fi
-    done
-    if [ "$count" -gt 1 ]; then
-        printf 'Multiple managed CSMS nginx sites found; specify --expose HOSTNAME.\n' >&2
-        return 2
-    fi
-    printf '%s' "$found"
+    return 0
 }
 
 # One definition of Ansible invocation. Standalone operations replace this

@@ -246,16 +246,16 @@ int initgroups(const char *user, gid_t group) {
                      commissioning=False):
             state = persistent or Path(tempfile.mkdtemp(dir=directory))
             expression = (
-                "from pathlib import Path; from ocpp_discover.service import run_service; "
-                f"r=run_service(data_dir={str(data)!r}, persistent_dir={str(state)!r}, "
-                f"runtime_dir={str(runtime)!r}, wired_auto=True, "
-                f"policy_path=Path({str(policy)!r}), tcp_seconds=5, connect_timeout=3, max_cycles=1); "
+                "from ocpp_discover.service import _run_wired_service; "
+                "from ocpp_discover.routed_http_policy import load_policy; "
+                f"r=_run_wired_service(data_dir={str(data)!r}, persistent_dir={str(state)!r}, "
+                f"scope=None, interface='eth0', listen_port=9000, "
+                f"policy=load_policy({str(policy)!r}, default_interface='eth0'), tcp_seconds=5, connect_timeout=3); "
                 f"assert r['status']=={status!r}, r; "
                 f"assert {reason is None!r} or r.get('reason')=={reason!r}, r; print(r)"
             )
             if commissioning:
-                # Exercise the finite production commissioning operation, rather
-                # than the resident service loop bounded by the test itself.
+                # Exercise the full operator path with the installed policy.
                 expression = (
                     "from ocpp_discover.commission import commission; "
                     f"r=commission(data_dir={str(data)!r}, persistent_dir={str(state)!r}, "
