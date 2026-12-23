@@ -8,6 +8,21 @@ ocpp_csms_command_path: "/usr/local/bin/ocpp-csms"
 
 ocpp_csms_stage_only: false
 
+# Limit index selection to the three release-building tasks on the target.
+# Set false for sites that require pip.conf (private mirrors, proxies, CAs).
+ocpp_csms_arm64_pypi_only: true
+ocpp_csms_release_pip_environment: >-
+  {{
+    {
+      'PIP_CONFIG_FILE': '/dev/null',
+      'PIP_INDEX_URL': 'https://pypi.org/simple',
+      'PIP_EXTRA_INDEX_URL': '',
+      'PIP_DISABLE_PIP_VERSION_CHECK': '1'
+    }
+    if ansible_facts.architecture in ['aarch64', 'arm64'] and (ocpp_csms_arm64_pypi_only | bool)
+    else {}
+  }}
+
 # Build requirements are read from pyproject.toml on the controller.
 ocpp_csms_build_key: >-
   {{

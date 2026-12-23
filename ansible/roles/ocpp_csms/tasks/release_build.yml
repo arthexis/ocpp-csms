@@ -86,6 +86,7 @@
     creates: "{{ ocpp_csms_build_venv }}/bin/python"
 
 - name: Converge reusable build requirements
+  environment: "{{ ocpp_csms_release_pip_environment }}"
   ansible.builtin.pip:
     name: "{{ ocpp_csms_build_requirements }}"
     virtualenv: "{{ ocpp_csms_build_venv }}"
@@ -106,6 +107,7 @@
     mode: "0755"
 
 - name: Build OCPP CSMS application wheel
+  environment: "{{ ocpp_csms_release_pip_environment }}"
   ansible.builtin.command:
     argv:
       - "{{ ocpp_csms_build_venv }}/bin/python"
@@ -136,6 +138,7 @@
 # Installing the wheel resolves its Requires-Dist metadata in the same venv.
 # Dev extras are never installed by this path.
 - name: Install OCPP CSMS application wheel into immutable release
+  environment: "{{ ocpp_csms_release_pip_environment }}"
   ansible.builtin.pip:
     name: "{{ ocpp_csms_built_application_wheels.files[0].path }}"
     virtualenv: "{{ ocpp_csms_release_venv }}"

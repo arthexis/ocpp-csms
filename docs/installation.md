@@ -304,6 +304,19 @@ tests; do not run them against production data or chargers as part of PR CI.
 
 ### Immutable runtime and deployment ownership
 
+On ARM64 (`aarch64` or `arm64`), Ansible selects PyPI as the sole index
+for build requirements, wheel creation and runtime installation. These tasks
+ignore pip configuration files and clear inherited extra indexes, including
+piwheels. The host configuration, other architectures and deployment timeout
+are unchanged. Existing releases still follow the normal validation path.
+
+If your site relies on pip configuration files for an offline wheelhouse,
+private mirror, CA bundle, proxy or network limits, set
+`ocpp_csms_arm64_pypi_only: false` in inventory or pass
+`./deploy.sh --stage-only -- -e ocpp_csms_arm64_pypi_only=false` and keep
+the same override for activation. This restores the original pip environment.
+There is no automatic fallback to an extra index if resolution fails.
+
 New releases contain a single self-contained runtime venv under
 `releases/<revision>/venv`. The application wheel's metadata resolves runtime
 dependencies; developer extras stay in local development installations. The
