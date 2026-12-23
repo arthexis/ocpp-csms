@@ -55,7 +55,7 @@ def test_preflight_and_unit_staging_precede_provider_withdrawal_and_handoff():
 
 def test_measured_handoff_keeps_stop_and_both_health_checks_inside_window():
     body = _activation(_tasks())["block"]
-    assert _idx(body, "Refuse writer handoff while Discover remains active") < _idx(
+    assert task_index(body, lambda task: task.get("register") == "ocpp_csms_discover_idle") < _idx(
         body, "Start critical handoff timer") < _idx(body, "Stop existing OCPP CSMS service")
     assert _idx(body, "Enable and start candidate OCPP CSMS service") < _idx(
         body, "Verify candidate OCPP CSMS listener and application status") < _idx(

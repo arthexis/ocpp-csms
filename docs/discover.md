@@ -122,19 +122,17 @@ watermark, current transport tuple, live rules and hashes of the receipt
 and fragment, IP/alias journals, DHCP service state, Reports forwarding
 watermark and management health. **Do not proceed** if the rule has multiple
 owners, legacy duplicate live rules, an unresolved alias or an open
-transaction. Stop only Discover and preserve its boot policy for the
-first test. Require a genuinely new connection at the original endpoint
+transaction. Verify commissioning is inactive and disabled. Leave boot restore enabled. Require a genuinely new connection at the original endpoint
 within five minutes, five consecutive fresh session-linked Heartbeats,
 unchanged baseline networking and CSMS PID, and Reports/management
 continuity. A surviving old WebSocket is not acceptance. Do not force a
-charger reset to manufacture evidence. Restore the original Discover
-service state on success or abort, and verify recovery. A reboot with
+charger reset to manufacture evidence. Verify that commissioning stays inactive throughout. A reboot with
 Discover disabled is a separate authorized maintenance operation; verify
 the reboot's new boot ID, rule and required alias restoration, fresh
-OCPP proof and Reports/management health, then restore the initial policy.
+OCPP proof and Reports/management health, and confirm that no resident process remains.
 Do not infer field acceptance for a different existing appliance from the qualified nodes.
 
-If an existing idle WebSocket survives the stop, an explicitly authorized
+If an existing idle WebSocket remains connected, an explicitly authorized
 operator can close **only that exact session** through the local CSMS Unix
 control socket (service UID or root). This avoids relying on kernel
 `INET_DIAG_DESTROY` support:

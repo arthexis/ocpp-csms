@@ -79,4 +79,10 @@ def test_prepared_candidate_is_not_live_storage_authority():
     value = action(storage[capture], "set_fact")["ocpp_csms_active_data_dir"]
     assert "ocpp_csms_live_storage_info.active" in value
     assert "ocpp_csms_storage_selection.active" not in value
-    assert "ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target" in str(_activation()["block"])
+    cutover = _tasks("cutover.yml")
+    guard = one_task(cutover, lambda t: any(
+        "ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target" in clause
+        for clause in action(t, "assert").get("that", [])
+    ))
+    assert cutover.index(guard) < cutover.index(_activation())
+    assert "ocpp_csms_storage_selection.action == 'reuse'" in str(action(guard, "assert")["that"])
