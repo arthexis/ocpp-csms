@@ -80,3 +80,8 @@
         or ((ocpp_csms_preflight_active.stdout | from_json).active | basename | int)
            <= (ocpp_csms_preflight_candidate_schema.stdout | int)
     fail_msg: Schema downgrade rejected against authoritative live CSMS storage.
+
+- name: Check Discover compatibility before changing the appliance
+  ansible.builtin.include_role:
+    name: ocpp_discover
+    tasks_from: qualification

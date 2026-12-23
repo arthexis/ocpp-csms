@@ -1,12 +1,8 @@
 # Discover on shared and routed Ethernet
 
-For a new satellite, on-demand is the default. For a qualified existing satellite,
-use the same wired profile and explicitly select
-`ocpp_discover_lifecycle: on_demand` through Ansible. `sudo ocpp-discover commission`
-uses the same scoped session proof for one attempt, then exits; no evidence
-defers instead of running a resident retry loop. See [lifecycle and commissioning](discover.md#on-demand-lifecycle-default-for-new-installations).
-Recorded policies are sticky even across interruption of a first install; an existing unmarked Discover installation remains
-resident until individually qualified and explicitly migrated (#422).
+Run `sudo ocpp-discover commission` for one scoped attempt. Missing evidence
+defers the attempt. Qualify legacy hosts before upgrading as described in
+[Discover migration](discover.md#on-demand-lifecycle).
 
 Enable wired discovery on a satellite with ordinary Ethernet DHCP or static
 addressing. The automatic profile observes incoming traffic to assigned IPv4

@@ -19,7 +19,7 @@ ambiguous session proof or storage mismatch; see [recovery](recovery.md).
 
 ## OCPP Discover
 
-OCPP Discover is the network-adaptation tool for chargers whose configured plaintext OCPP endpoint cannot easily be changed. Fresh installations default to the finite on-demand lifecycle; existing installations retain their recorded policy.
+OCPP Discover is the network-adaptation tool for chargers whose configured plaintext OCPP endpoint cannot easily be changed. Discover runs only on demand.
 
 The installed operator surface is:
 
@@ -30,31 +30,25 @@ ocpp-discover diagnostics [--json]
 ocpp-discover dhcp-observe --interface IFACE [--seconds 15]
 ocpp-discover run ...
 ocpp-discover cleanup --state-dir /run/ocpp-discover
-ocpp-discover service ...
 ```
 
 `status` is cheap and read-only. `diagnostics` compares the proven endpoint with persistent and live nftables state and may require root because Discover's durable state is root-owned.
 
-### On-demand lifecycle (default for new installations)
+### On-demand lifecycle
 
-The default is `on_demand` for a new Discover installation with no existing
-unit, state directories, saved redirect fragment or recorded lifecycle. The
-first-install selection is recorded before provisioning Discover integration,
-so an interrupted install retains the selection on retry. Installation does
-not start commissioning automatically. For an existing installation:
+The installer never starts commissioning. It records `on_demand` before creating
+state on a fresh host. Upgrades require a qualified host. The installer rejects
+retired overrides, unmarked existing state, a resident marker or conflicting
+systemd state before switching releases.
 
-- An explicit `ocpp_discover_lifecycle` override takes precedence.
-- Otherwise retain the root-owned selection in `/etc/ocpp-discover/lifecycle-mode`.
-- If the marker is missing but a Discover unit, state directory or saved redirect fragment
-  already exists, retain `resident` conservatively; do not retire a legacy daemon
-  automatically. Qualify that appliance before selecting `on_demand`.
-
-On a separately qualified appliance, select `ocpp_discover_lifecycle: on_demand`
-through the normal Ansible installer; subsequent upgrades retain that choice.
-Set `ocpp_discover_lifecycle: resident` to restore the previous behavior.
-Do not downgrade to an older installer that does not understand the lifecycle
-setting. Switch an existing appliance only during an idle, authorized
-maintenance window.
+For legacy migration, keep the installed dual-mode release until qualification.
+Use a compatible dual-mode installer (for example `068e3566` if schema-compatible)
+during an approved idle window. Verify ownership, receipts, persistent and live
+rules, aliases and a recovery path first. Select `ocpp_discover_lifecycle: on_demand`
+with that installer. Verify the disabled, idle one-shot, enabled restore unit,
+boot recovery, charger reconnect, fresh OCPP traffic and Reports. Remove the
+override before upgrading. Never fabricate a marker or erase state to bypass
+the checks. Stop for review if the evidence is incomplete.
 
 The existing systemd unit becomes disabled and inactive and has no restart
 policy. Explicitly commission or validate one endpoint using:
@@ -77,7 +71,7 @@ on-demand commissioning accepts repeated supported plaintext SYNs only; an
 unresolved ARP endpoint requires an explicit direct-pair rather than the
 legacy unlabelled /32 bootstrap. Existing non-wired redirects are validated
 without automatic retargeting. Explicit recovery of ambiguous/changed
-endpoints requires operator review or a return to resident mode.
+endpoints requires operator review and explicit recommissioning.
 
 A boot-only `ocpp-discover-restore.service` restores previously proven
 address journals, never listens for first-contact traffic or installs a new
@@ -89,8 +83,7 @@ require review; never remove the Discover receipt to retire the daemon.
 Do not run commissioning or its internal Python entry point concurrently
 with a deployment, network change or another recovery operation. The
 installer refuses a running one-shot before release convergence, including unchanged releases. The normal
-operator command is managed by systemd; `service` is reserved for the
-resident lifecycle. The physical reboot and reconnection qualification on
+operator command is managed by systemd. The physical reboot and reconnection qualification on
 002 and 005 is documented in #422; other existing installations still require
 their own ownership and field review before an explicit migration.
 

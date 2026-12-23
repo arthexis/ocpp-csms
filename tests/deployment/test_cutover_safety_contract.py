@@ -1,5 +1,5 @@
 """Structured invariants complement the real writer-fault integration fixtures."""
-from tests.ansible_contract import action, argv, conditions, one_task, read_yaml, task_file, task_index
+from tests.ansible_contract import action, argv, one_task, read_yaml, task_file, task_index
 from tests.support import REPO_ROOT
 
 ROLE = REPO_ROOT / "ansible/roles/ocpp_csms"
@@ -59,21 +59,16 @@ def test_any_candidate_writer_start_blocks_automatic_rollback():
 def test_discover_quiescence_before_writer_handoff():
     body = _activation()["block"]
     stop_writer = task_index(body, _service(WRITER, "stopped"))
-    assert task_index(body, _service(DISCOVER, "stopped")) < stop_writer
-    assert task_index(body, lambda t: "ocpp_csms_discover_stopped.rc != 0"
-                      in action(t, "assert").get("that", [])) < stop_writer
-    observe = one_task(body, lambda t: t.get("register") == "ocpp_csms_discover_before_switch")
-    assert "ocpp_csms_active_data_dir != ocpp_csms_storage_selection.target" in conditions(observe)
+    check = one_task(body, lambda t: t.get("register") == "ocpp_csms_discover_idle")
+    assert body.index(check) < stop_writer
+    assert set(check["loop"]) == {DISCOVER, "ocpp-discover-restore.service"}
+    assert "ActiveState=inactive" in check["failed_when"]
 
 
-def test_recovery_only_restores_discover_after_old_csms_and_before_writer():
+def test_recovery_never_launches_commissioning():
     rescue = _activation()["rescue"]
-    assert "not (ocpp_csms_candidate_writer_may_have_started" in str(action(rescue[0], "assert")["that"])
-    assert 0 < task_index(rescue, _service(WRITER, "started")) < task_index(
-        rescue, _service(DISCOVER, "started"))
-    restore = one_task(rescue, _service(DISCOVER, "started"))
-    assert "ocpp_csms_discover_was_active | default(false) | bool" in conditions(restore)
-    assert "ocpp_csms_current_state.stat.islnk | default(false)" in conditions(restore)
+    assert task_index(rescue, _service(WRITER, "started")) > 0
+    assert not any(_service(DISCOVER, "started")(task) for task in rescue)
 
 
 def test_prepared_candidate_is_not_live_storage_authority():

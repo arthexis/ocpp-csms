@@ -48,7 +48,7 @@ def commission(*, data_dir, runtime_dir, persistent_dir, interface, listen_port,
         return service._run_wired_service(
             scope=wired_scope, policy=policy, data_dir=data_dir,
             persistent_dir=persistent_dir, interface=interface, listen_port=listen_port,
-            tcp_seconds=tcp_seconds, connect_timeout=connect_timeout, max_cycles=1,
+            tcp_seconds=tcp_seconds, connect_timeout=connect_timeout,
         )
 
     if handoff.discovered_path(persistent_dir).exists():
@@ -116,7 +116,6 @@ def main(argv=None) -> int:
     parser = service.build_parser()
     parser.prog = "ocpp-discover commission"
     parser.description = "Perform one bounded, session-proven commissioning attempt."
-    parser.set_defaults(boot_timeout=30.0)
     args = parser.parse_args(argv)
     # Production invocation is managed by the existing systemd unit. Validate
     # the active database here too, so manual CLI use cannot target stale data.

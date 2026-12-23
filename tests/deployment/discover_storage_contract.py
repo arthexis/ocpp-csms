@@ -36,7 +36,7 @@ def active_writer() -> Path:
     return Path(found[0]).resolve(strict=True)
 
 
-def render_unit(selected: Path, lifecycle: str) -> str:
+def render_unit(selected: Path) -> str:
     defaults = yaml.safe_load((REPO / "ansible/roles/ocpp_discover/defaults/main.yml").read_text())
     if defaults["ocpp_discover_data_dir"].strip() != "{{ ocpp_csms_service_data_dir | mandatory }}":
         raise AssertionError("Discover default is no longer selected by CSMS")
@@ -44,7 +44,6 @@ def render_unit(selected: Path, lifecycle: str) -> str:
     jinja.filters["mandatory"] = lambda value: value
     ctx = {"ocpp_csms_service_home": pwd.getpwuid(os.geteuid()).pw_dir,
            "ocpp_csms_service_data_dir": str(selected),
-           "ocpp_discover_effective_lifecycle": lifecycle,
            "ocpp_csms_release_id": (Path.home() / ".local/share/ocpp-csms/current").resolve(strict=True).name}
     # Render the actual shared CSMS path declarations before Discover's aliases.
     csms = yaml.safe_load((REPO / "ansible/roles/ocpp_csms/defaults/main.yml").read_text())
@@ -105,19 +104,16 @@ def main() -> None:
     if installed.is_file() and not marker.is_file():
         raise AssertionError("installed Discover lifecycle marker missing")
     lifecycle = marker.read_text().strip() if marker.is_file() else "on_demand"
-    if lifecycle not in {"resident", "on_demand"}:
+    if lifecycle != "on_demand":
         raise AssertionError("invalid recorded Discover lifecycle")
-    rendered = render_unit(active, lifecycle)
+    rendered = render_unit(active)
     preflight = command(rendered, "ExecStartPre")
     startup = command(rendered, "ExecStart")
     if command_data_dir(preflight) != active or command_data_dir(startup) != active:
         raise AssertionError("Discover unit diverges from live CSMS data-dir")
     if preflight[1:3] != ["-m", "ocpp_discover.storage_contract"]:
         raise AssertionError("Discover does not use read-only ExecStartPre")
-    expected_start = (
-        ["-m", "ocpp_discover.commission"] if lifecycle == "on_demand"
-        else ["-m", "ocpp_discover", "service"]
-    )
+    expected_start = ["-m", "ocpp_discover.commission"]
     if startup[1:1 + len(expected_start)] != expected_start:
         raise AssertionError("Discover start command differs from recorded lifecycle")
 
@@ -158,22 +154,18 @@ def main() -> None:
                 check=False,
             ).stdout.strip()
 
-        expected_enabled, expected_active = (
-            ("disabled", "inactive") if lifecycle == "on_demand"
-            else ("enabled", "active")
-        )
+        expected_enabled, expected_active = "disabled", "inactive"
         if (state("ocpp-discover.service", "is-enabled") != expected_enabled
                 or state("ocpp-discover.service", "is-active") != expected_active):
             raise AssertionError("installed Discover state differs from recorded lifecycle")
-        if lifecycle == "on_demand":
-            if state("ocpp-discover-restore.service", "is-enabled") != "enabled":
-                raise AssertionError("on-demand boot restore not enabled")
-            pid = subprocess.check_output(
-                ["systemctl", "show", "ocpp-discover.service", "-p", "MainPID", "--value"],
-                text=True,
-            ).strip()
-            if pid != "0":
-                raise AssertionError("on-demand Discover has a resident process")
+        if state("ocpp-discover-restore.service", "is-enabled") != "enabled":
+            raise AssertionError("on-demand boot restore not enabled")
+        pid = subprocess.check_output(
+            ["systemctl", "show", "ocpp-discover.service", "-p", "MainPID", "--value"],
+            text=True,
+        ).strip()
+        if pid != "0":
+            raise AssertionError("on-demand Discover has a resident process")
         print(f"PASS: installed Discover ({lifecycle}) and CSMS use {active}")
     else:
         print(

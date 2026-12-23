@@ -67,7 +67,7 @@ CSMS and Discover suites and the installer/systemd integration gates.
 ```text
 src/
   ocpp_csms/          OCPP server, evidence, transactions and control
-  ocpp_discover/      resident discovery, adaptation and reconciliation
+  ocpp_discover/      on-demand commissioning and boot recovery
 
 ansible/              canonical appliance convergence
 deploy.sh              canonical deployment wrapper

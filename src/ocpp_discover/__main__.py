@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from ocpp_discover import commission, dhcp_observe, direct_evidence, discover, duplicate_ip, operator, service, tls_observe
+from ocpp_discover import commission, dhcp_observe, direct_evidence, discover, duplicate_ip, operator, tls_observe
 
 
 def _help_parser() -> argparse.ArgumentParser:
@@ -14,7 +14,7 @@ def _help_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "command",
         nargs="?",
-        help="status, diagnostics, commission, service, run, cleanup, dhcp-observe, direct-observe, duplicate-observe, or tls-observe",
+        help="status, diagnostics, commission, run, cleanup, dhcp-observe, direct-observe, duplicate-observe, or tls-observe",
     )
     return parser
 
@@ -39,8 +39,6 @@ def main(argv: list[str] | None = None) -> int:
         return tls_observe.main(arguments[1:])
     if command == "commission":
         return commission.invoke(arguments[1:])
-    if command == "service":
-        return service.main(arguments[1:])
     if command in {"run", "cleanup"}:
         return discover.main(arguments)
     if command in {"-h", "--help"}:
