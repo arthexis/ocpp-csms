@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import time
 
 from ansible.plugins.callback import CallbackBase
@@ -28,6 +30,50 @@ _HANDOFF_PHASES = {
 _HANDOFF_ORDER = ("stop", "storage", "systemd", "startup", "health")
 
 
+def phase_for(task, name):
+    """Classify by source, including imported tasks. Never serialize task arguments."""
+    path = getattr(task, "get_path", lambda: "")() or ""
+    source = Path(path.split(":", 1)[0]).stem
+    if source in {"preflight", "identity", "qualification"} or name == "Gathering Facts":
+        return "preflight"
+    if source == "install":
+        if name.startswith("Preflight all appliance"):
+            return "apt"
+        if name.startswith(("Validate CSMS", "Detect ", "Disable stock", "Reload nginx")):
+            return "preflight"
+    if source.startswith("mcp_") or name.startswith("Withdraw existing provider"):
+        return "mcp"
+    if source.startswith("release_"):
+        if "requirements" in name or name.startswith(("Install OCPP CSMS application wheel",
+                                                        "Verify release wheel dependency")):
+            return "dependencies"
+        return "wheel_release"
+    if source.startswith("storage_") or name.startswith(("Inspect versioned", "Prepare versioned",
+                                                         "Select candidate service storage")):
+        return "storage"
+    if source == "cutover":
+        if name.startswith("Remove unused pending"):
+            return "cleanup"
+        if name.startswith(("Restore ", "Restart previous", "Revalidate recovered",
+                            "Verify restored", "Apply pre-activation", "Report unsuccessful",
+                            "Refuse automatic rollback")):
+            return "recovery"
+        if name.startswith(("Point previous", "Promote verified")):
+            return "publish"
+        if name.startswith(("Verify candidate OCPP CSMS listener", "Verify converged")):
+            return "health"
+        if name.startswith(("Preflight selected storage", "Verify prepared storage")):
+            return "storage"
+        if name.startswith("Stage root-owned"):
+            return "staging"
+        return "handoff"
+    if name.startswith(("Render candidate", "Verify candidate systemd", "Report staged")):
+        return "staging"
+    if name.startswith(("Install stable", "Resolve stable", "Resolve active OCPP", "Assert stable")):
+        return "publish"
+    return "configuration"
+
+
 class CallbackModule(CallbackBase):
     CALLBACK_VERSION = 2.0
     CALLBACK_TYPE = "aggregate"
@@ -36,6 +82,7 @@ class CallbackModule(CallbackBase):
 
     def __init__(self):
         super().__init__()
+        self._phases = {}
         self._started: dict[str, float] = {}
         self._handoff_active = False
         self._handoff_phases: dict[str, float] = {}
@@ -47,7 +94,7 @@ class CallbackModule(CallbackBase):
         # Keep ordinary handler timing, including recovery daemon reloads.
         self._started[task._uuid] = time.monotonic()
 
-    def _report(self, result):
+    def _report(self, result, outcome="ok"):
         task = result._task
         started = self._started.pop(task._uuid, None)
         if started is None:
@@ -58,6 +105,12 @@ class CallbackModule(CallbackBase):
 
         # Keep the original per-task lines intact for existing consumers.
         name = full_name.split(" : ", 1)[-1]
+        if result._result.get("skipped"):
+            outcome = "skipped"
+        phase = phase_for(task, name)
+        record = self._phases.setdefault(phase, {"elapsed_us": 0})
+        record["elapsed_us"] += round(elapsed * 1_000_000)
+        record[outcome] = record.get(outcome, 0) + 1
         if name == "Start critical handoff timer":
             self._handoff_active = True
             self._handoff_phases.clear()
@@ -80,10 +133,15 @@ class CallbackModule(CallbackBase):
         self._report(result)
 
     def v2_runner_on_failed(self, result, ignore_errors=False):
-        self._report(result)
+        self._report(result, "failed")
 
     def v2_runner_on_unreachable(self, result):
-        self._report(result)
+        self._report(result, "unreachable")
 
     def v2_runner_on_skipped(self, result):
-        self._report(result)
+        self._report(result, "skipped")
+
+    def v2_playbook_on_stats(self, stats):
+        # The deploy wrapper uses a single localhost. Emit only bounded counters,
+        # including rescued failures, after the critical window has closed.
+        self._display.display("OCPP_PHASES " + json.dumps(self._phases, sort_keys=True))

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pre-writer recovery and post-writer no-rollback contracts, on disposable GitHub runners.
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/timing_receipts.sh"
 [[ "$GITHUB_ACTIONS" == true && "$RUNNER_ENVIRONMENT" == github-hosted ]] || exit 2
 action="$1"
 [[ "$action" == reuse || "$action" == create ]] || exit 2
@@ -74,6 +75,8 @@ if [[ "$action" == reuse ]]; then
   fixture prewriter
   if (cd "$tmp/prewriter" && ./deploy.sh --no-private-diag-probe -- -e ocpp_csms_mcp_enabled=true) >"$tmp/prewriter.log" 2>&1; then
     echo "::error::pre-writer failure unexpectedly passed" >&2; exit 1
+  else
+    collect_phases prewriter "$?" "$tmp/prewriter.log"
   fi
   grep -F CI_PRE_WRITER_FAILURE "$tmp/prewriter.log" >/dev/null || {
     cat "$tmp/prewriter.log"; echo "::error::pre-writer fixture failed for unrelated reason" >&2; exit 1;
@@ -119,6 +122,8 @@ fixture postwriter
 candidate_id="$(git -C "$tmp/postwriter" rev-parse --short=12 HEAD)"
 if (cd "$tmp/postwriter" && ./deploy.sh --no-private-diag-probe -- -e ocpp_csms_mcp_enabled=true) >"$tmp/postwriter.log" 2>&1; then
   echo "::error::post-start injected failure unexpectedly passed" >&2; exit 1
+else
+  collect_phases postwriter "$?" "$tmp/postwriter.log"
 fi
 grep -F CI_POST_WRITER_FAILURE "$tmp/postwriter.log" >/dev/null || {
   cat "$tmp/postwriter.log"; echo "::error::post-start fixture failed for unrelated reason" >&2; exit 1;

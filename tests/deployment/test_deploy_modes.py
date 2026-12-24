@@ -326,3 +326,15 @@ def test_install_requires_ansible_but_invalid_args_do_not(dispatch):
     result, calls = dispatch.run("--expose=", without_ansible=True)
     assert result.returncode == 2
     assert calls == []
+
+
+@pytest.mark.parametrize("status,receipt,verified", [(0, "", None), (7, "0008", 8), (2, "bad", None)])
+def test_monotonic_total_preserves_playbook_result(dispatch, status, receipt, verified):
+    result, _ = dispatch.run(statuses=(status,), handoff=receipt, isolated=True)
+    assert result.returncode == status
+    line, = [s for s in result.stdout.splitlines() if s.startswith("OCPP_TOTAL ")]
+    total = json.loads(line.split(" ", 1)[1])
+    assert total["mode"] == "install"
+    assert total["elapsed_ms"] >= 0
+    assert total["handoff_ms"] == verified
+    assert total["exit_code"] == status

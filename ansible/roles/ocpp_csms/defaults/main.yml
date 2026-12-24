@@ -87,3 +87,11 @@ ocpp_csms_mcp_policy_path: /etc/ocpp-csms-mcp-policy.json
 ocpp_csms_mcp_manifest_dir: /etc/gway-mcp-providers
 ocpp_csms_mcp_manifest_path: "{{ ocpp_csms_mcp_manifest_dir }}/ocpp.json"
 ocpp_csms_mcp_release_command: "{{ ocpp_csms_release_venv }}/bin/ocpp-csms-mcp"
+
+# Checked and reconciled from the same path list.
+ocpp_csms_base_directories:
+  - "{{ ocpp_csms_prefix }}"
+  - "{{ ocpp_csms_data_dir }}"
+  - "{{ ocpp_csms_releases_dir }}"
+  - "{{ ocpp_csms_builds_dir }}"
+  - "{{ ocpp_csms_candidate_dir }}"
