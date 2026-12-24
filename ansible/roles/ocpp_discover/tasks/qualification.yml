@@ -1,22 +1,38 @@
 ---
 # Capture the pre-install footprint before creating directories or nftables
 # integration. Missing policy alone does not distinguish legacy from fresh.
-- name: Inspect existing Discover unit
+# These five paths supply existence only. Count even dangling links as
+# evidence and propagate every inspection error except a missing path.
+- name: Inspect Discover unit and legacy footprint together
   become: true
-  ansible.builtin.stat:
-    path: "{{ ocpp_discover_service_path }}"
-  register: ocpp_discover_live_unit
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - -c
+      - |
+        import json
+        import os
+        import sys
 
-- name: Inspect preexisting Discover state
-  become: true
-  ansible.builtin.stat:
-    path: "{{ item }}"
-  loop:
-    - "{{ ocpp_discover_persistent_dir }}"
-    - "{{ ocpp_discover_runtime_dir }}"
-    - /etc/ocpp-discover/nftables.conf
-    - /etc/systemd/system/ocpp-discover-restore.service
-  register: ocpp_discover_prior_state
+        def present(path):
+            try:
+                os.lstat(path)
+            except FileNotFoundError:
+                return False
+            return True
+
+        unit, *other = [present(path) for path in sys.argv[1:]]
+        print(json.dumps({"unit": unit, "legacy": unit or any(other)}))
+      - "{{ ocpp_discover_service_path }}"
+      - "{{ ocpp_discover_persistent_dir }}"
+      - "{{ ocpp_discover_runtime_dir }}"
+      - /etc/ocpp-discover/nftables.conf
+      - /etc/systemd/system/ocpp-discover-restore.service
+  register: ocpp_discover_footprint
+  changed_when: false
+  check_mode: false
 
 - name: Inspect recorded Discover lifecycle policy
   become: true
@@ -42,9 +58,8 @@
 
 - name: Detect unmarked legacy Discover footprint
   ansible.builtin.set_fact:
-    ocpp_discover_legacy_footprint: >-
-      {{ ocpp_discover_live_unit.stat.exists
-         or (ocpp_discover_prior_state.results | selectattr('stat.exists') | list | length > 0) }}
+    ocpp_discover_legacy_footprint: "{{ (ocpp_discover_footprint.stdout | from_json).legacy }}"
+    ocpp_discover_unit_present: "{{ (ocpp_discover_footprint.stdout | from_json).unit }}"
 
 - name: Reject legacy installations before changing the active runtime
   ansible.builtin.assert:
@@ -69,8 +84,8 @@
   ansible.builtin.assert:
     that:
       - >-
-        ('LoadState=not-found' in ocpp_discover_unit_lines and not ocpp_discover_live_unit.stat.exists)
-        or (ocpp_discover_live_unit.stat.exists and 'LoadState=loaded' in ocpp_discover_unit_lines
+        ('LoadState=not-found' in ocpp_discover_unit_lines and not (ocpp_discover_unit_present | bool))
+        or ((ocpp_discover_unit_present | bool) and 'LoadState=loaded' in ocpp_discover_unit_lines
             and 'Type=oneshot' in ocpp_discover_unit_lines and 'UnitFileState=disabled' in ocpp_discover_unit_lines
             and ('ActiveState=inactive' in ocpp_discover_unit_lines or 'ActiveState=failed' in ocpp_discover_unit_lines))
     fail_msg: Inspect the existing Discover unit and finish any active operation before upgrading.

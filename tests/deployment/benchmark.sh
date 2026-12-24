@@ -18,17 +18,11 @@ for sample in before-1 after-1 after-2 before-2; do
     git config --local user.email ci@example.invalid
     git config --local user.name 'CI Fixture'
     if [[ $VARIANT == before ]]; then
-      # Same instrumentation and guards, original unconditional file loop.
-      python3 - <<'PY'
-from pathlib import Path
-p = Path("ansible/roles/ocpp_csms/tasks/release_prepare.yml")
-s = p.read_text()
-start = s.index("- name: Inspect release base directories together")
-end = s.index("- name: Create OCPP CSMS base directories")
-s = s[:start] + s[end:]
-p.write_text(s.replace("  when: ansible_check_mode or ocpp_csms_base_state.stdout != 'ready'\n", ""))
-PY
-      git commit -qam 'fixture: unconditional directory loop'
+      # Pin the reviewed #441 qualification in this disposable worktree only.
+      # Both variants use identical release preparation and timing.
+      git restore --source=4af9c6c58cb53d17bf928f57fbaa61c7e373ddaa -- \
+        ansible/roles/ocpp_discover/tasks/qualification.yml
+      git commit -qam 'fixture: compare preflight with separate Discover stat calls'
     fi
     run_timed_deploy clean-install handoff --no-private-diag-probe
     assert_current_release

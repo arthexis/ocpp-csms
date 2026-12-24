@@ -83,3 +83,24 @@ Activation wheel/release tasks declined from 2.260 to 1.416 s. Configuration
 (9.359 s) and preflight (8.661 s) dominated the remaining activation work.
 The unchanged result varied in both directions. Small samples and warm caches
 limit causal claims, particularly for clean installs and the verified interval.
+
+## Discover preflight follow-up
+
+For the next comparison the benchmark uses the qualification tasks from
+#441 (4af9c6c) only in its disposable before worktrees. Both variants keep
+the batched release directory checks. The earlier hosted pilot above measured
+a different change. Compare task_preflight_ms within a single job.
+
+The five Discover footprint paths were used for existence only. Each
+qualification now reads all five with lstat in one target invocation, even
+if the unit already exists. Dangling links still count. Only ENOENT means
+absent. Keep the separate no-follow marker stat, owner/mode checks, content
+validation, live systemd state inspection and final busy-job checks.
+No results carry over from pre-APT to post-APT or between invocations.
+
+With ansible-core 2.17.14 on localhost, a disposable unit file, state
+directory, dangling runtime link and two absent paths, the summed task
+times for these five inspections were 1.835 s [1.33–2.02] before and
+0.645 s [0.50–0.70] after (six per variant in repeated ABBA order).
+This isolated probe omitted privilege escalation and systemd. It estimates
+module overhead only. Use hosted runs for the complete deployment.
