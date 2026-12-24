@@ -27,16 +27,32 @@
   ansible.builtin.set_fact:
     ocpp_csms_build_requirements: "{{ ocpp_csms_build_metadata.stdout | from_json }}"
 
-- name: Create immutable release directory
-  ansible.builtin.file:
-    path: "{{ ocpp_csms_release_dir }}"
-    state: directory
-    mode: "0755"
-
-- name: Create release Python virtual environment
+# This include is only for a missing revision. Reserve it exclusively before
+# writing anything so a competing or substituted directory cannot be reused.
+- name: Create immutable release layout and isolated Python virtual environment
   ansible.builtin.command:
-    argv: [python3, -m, venv, "{{ ocpp_csms_release_venv }}"]
-    creates: "{{ ocpp_csms_release_venv }}/bin/python"
+    argv:
+      - python3
+      - -I
+      - -c
+      - |
+        import os
+        from pathlib import Path
+        import sys
+
+        root, runtime, wheels = map(Path, sys.argv[1:])
+        if not root.is_absolute() or root.resolve() != root:
+            raise SystemExit("release path must be absolute and canonical")
+        if runtime != root / "venv" or wheels != root / "wheels":
+            raise SystemExit("unexpected immutable release layout")
+        os.umask(0o022)
+        root.mkdir(mode=0o755)
+        wheels.mkdir(mode=0o755)
+        os.execv(sys.executable, [sys.executable, "-I", "-m", "venv", str(runtime)])
+      - "{{ ocpp_csms_release_dir }}"
+      - "{{ ocpp_csms_release_venv }}"
+      - "{{ ocpp_csms_release_wheels_dir }}"
+  changed_when: true
 
 - name: Use current checkout as install source for local execution
   ansible.builtin.set_fact:
@@ -92,25 +108,41 @@
     virtualenv: "{{ ocpp_csms_build_venv }}"
     umask: "0022"
 
-- name: Verify reusable build environment can build wheels
-  ansible.builtin.command:
-    argv:
-      - "{{ ocpp_csms_build_venv }}/bin/python"
-      - -c
-      - "from setuptools import build_meta; assert callable(build_meta.build_wheel)"
-  changed_when: false
-
-- name: Create release wheel directory
-  ansible.builtin.file:
-    path: "{{ ocpp_csms_release_wheels_dir }}"
-    state: directory
-    mode: "0755"
-
-- name: Build OCPP CSMS application wheel
+# Keep backend verification, pip and wheel selection on the build target.
+# Only the validated filename goes to stdout. Preserve pip diagnostics and rc.
+- name: Verify backend and build one OCPP CSMS application wheel
   environment: "{{ ocpp_csms_release_pip_environment }}"
   ansible.builtin.command:
     argv:
       - "{{ ocpp_csms_build_venv }}/bin/python"
+      - -I
+      - -c
+      - |
+        from pathlib import Path
+        import stat
+        import subprocess
+        import sys
+        from setuptools import build_meta
+
+        if not callable(build_meta.build_wheel):
+            raise SystemExit("wheel backend unavailable")
+        output = Path(sys.argv[-2])
+        original = output.lstat()
+        if not stat.S_ISDIR(original.st_mode) or output.resolve() != output or any(output.iterdir()):
+            raise SystemExit("expected a new empty wheel directory")
+        result = subprocess.run([sys.executable, "-I", *sys.argv[1:]], stdout=sys.stderr)
+        if result.returncode:
+            raise SystemExit(result.returncode)
+        current = output.lstat()
+        if (current.st_dev, current.st_ino) != (original.st_dev, original.st_ino):
+            raise SystemExit("wheel directory changed during build")
+        entries = list(output.iterdir())
+        if len(entries) != 1 or not entries[0].match("ocpp_csms-*.whl"):
+            raise SystemExit("expected exactly one OCPP CSMS wheel")
+        wheel = entries[0]
+        if not stat.S_ISREG(wheel.lstat().st_mode) or output.resolve() != output:
+            raise SystemExit("unsafe wheel path")
+        print(wheel.name)
       - -m
       - pip
       - wheel
@@ -119,27 +151,17 @@
       - --wheel-dir
       - "{{ ocpp_csms_release_wheels_dir }}"
       - "{{ ocpp_csms_install_source }}"
+  register: ocpp_csms_wheel_build
+  failed_when: >-
+    ocpp_csms_wheel_build.rc != 0 or
+    not (ocpp_csms_wheel_build.stdout is match('^ocpp_csms-[A-Za-z0-9_.+!-]+[.]whl$'))
   changed_when: true
-
-- name: Find built OCPP CSMS application wheel
-  ansible.builtin.find:
-    paths: "{{ ocpp_csms_release_wheels_dir }}"
-    patterns: "ocpp_csms-*.whl"
-    file_type: file
-  register: ocpp_csms_built_application_wheels
-
-- name: Validate built OCPP CSMS application wheel
-  ansible.builtin.assert:
-    that:
-      - ocpp_csms_built_application_wheels.matched | int == 1
-    fail_msg: >-
-      Expected exactly one built OCPP CSMS application wheel for the release.
 
 # Installing the wheel resolves its Requires-Dist metadata in the same venv.
 # Dev extras are never installed by this path.
 - name: Install OCPP CSMS application wheel into immutable release
   environment: "{{ ocpp_csms_release_pip_environment }}"
   ansible.builtin.pip:
-    name: "{{ ocpp_csms_built_application_wheels.files[0].path }}"
+    name: "{{ ocpp_csms_release_wheels_dir }}/{{ ocpp_csms_wheel_build.stdout }}"
     virtualenv: "{{ ocpp_csms_release_venv }}"
     umask: "0022"

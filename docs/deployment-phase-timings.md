@@ -104,3 +104,25 @@ times for these five inspections were 1.835 s [1.33–2.02] before and
 0.645 s [0.50–0.70] after (six per variant in repeated ABBA order).
 This isolated probe omitted privilege escalation and systemd. It estimates
 module overhead only. Use hosted runs for the complete deployment.
+
+## Wheel preparation follow-up
+
+For wheel preparation the hosted before worktrees use release_build.yml
+from #442 (7075e86). Preflight and all subsequent verification are identical.
+Compare task_wheel_release_ms and task_dependencies_ms on fresh releases,
+along with the total. A staged activation or unchanged reinstall exercises
+the existing release path and should perform no build.
+
+The missing-release path combines three layout tasks into one and four
+backend/build/selection tasks into one. Each revision still gets its own
+standard Python venv. Use absolute canonical release directories with the
+standard venv and wheels children. The layout task fails if the revision
+appears after the initial stat. Inspect a failed inactive revision before
+using guarded prune. No automatic replacement or copying from current.
+
+The existing build environment still converges against project metadata.
+The isolated backend check runs before pip wheel. Only a newly produced,
+single regular application wheel in the original directory can reach the
+installer. Package index policy, pip check, import ownership, Reports and
+the live handoff gates remain independent checks. No build or validation
+result is cached by this optimization.
