@@ -83,7 +83,7 @@ def test_receiver_requires_both_systemctl_results(tmp_path, failure):
     fake = tmp_path / "systemctl"
     fake.write_text('#!/bin/sh\necho "$@"\n[ "$1" != "$FAILURE" ] || exit 17\n')
     fake.chmod(0o755)
-    result = subprocess.run(["/bin/sh", "-c", action(task, "shell")], capture_output=True,
+    result = subprocess.run([sys.executable, *argv(task)[1:]], capture_output=True,
                             text=True, env=dict(os.environ, PATH=str(tmp_path), FAILURE=failure))
     assert result.returncode == (0 if failure == "none" else 17)
     expected = ["is-enabled"] if failure == "is-enabled" else ["is-enabled", "is-active"]
