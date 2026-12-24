@@ -160,3 +160,8 @@ Discover input and command-resolution task times of 2.29 s [1.94–2.77]
 before and 0.81 s [0.69–1.01] after. The measurement excludes the separate
 live storage gate, actual link mutation and systemd. The reduced number of
 module calls preserves both systemctl probes and the optional protocol check.
+
+The hosted comparison explicitly selects the disposable ocppci0 dummy
+interface and loopback listener on both sides. Require Discover, boot
+recovery, receiver and socket timing in each same-schema activation. A
+runner without eth0 would otherwise silently skip the Discover role.

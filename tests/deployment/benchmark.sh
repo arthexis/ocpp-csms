@@ -8,6 +8,13 @@ owner="$HOME/.local/share/ocpp-csms"
 data="$HOME/ocpp-csms-data"
 scratch="$(mktemp -d)"
 [[ ! -e "$owner" && ! -L "$owner" && ! -e "$data" && ! -L "$data" ]]
+# Never depend on the hosted runner's interface name or use its real uplink.
+[[ "$(id -u)" != 0 && ! -e /sys/class/net/ocppci0 && ! -e /etc/systemd/system/ocpp-discover.service ]]
+sudo ip link add ocppci0 type dummy
+trap 'sudo ip link del ocppci0' EXIT
+sudo ip link set ocppci0 up
+[[ -z "$(ip -o -4 addr show dev ocppci0)" ]]
+fixture=(--no-private-diag-probe -- -e ocpp_discover_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
 export VARIANT TRIAL
 for sample in before-1 after-1 after-2 before-2; do
   VARIANT="${sample%-*}"
@@ -24,29 +31,29 @@ for sample in before-1 after-1 after-2 before-2; do
         ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml
       git commit -qam 'fixture: compare configuration with separate module invocations'
     fi
-    run_timed_deploy clean-install handoff --no-private-diag-probe
+    run_timed_deploy clean-install handoff "${fixture[@]}"
     assert_current_release
     old="$(readlink -f "$owner/current")"
     pid="$(systemctl show ocpp-csms.service -p MainPID --value)"
-    run_timed_deploy unchanged-reinstall unchanged --no-private-diag-probe
+    run_timed_deploy unchanged-reinstall unchanged "${fixture[@]}"
     git commit --allow-empty -qm 'fixture: same schema'
     candidate="$owner/releases/$(git rev-parse --short=12 HEAD)"
     test ! -e "$candidate"
-    run_timed_deploy stage unchanged --stage-only
+    run_timed_deploy stage unchanged --stage-only "${fixture[@]}"
     test -x "$candidate/venv/bin/ocpp-csms"
     test "$(readlink -f "$owner/current")" = "$old"
     test "$(systemctl show ocpp-csms.service -p MainPID --value)" = "$pid"
     unit="$owner/candidate/ocpp-csms.service"
     checksum="$(sha256sum "$unit")"
     printf 'invalid staged content\n' > "$unit"
-    run_timed_deploy same-schema-activation handoff --no-private-diag-probe
+    run_timed_deploy same-schema-activation handoff "${fixture[@]}"
     test "$(sha256sum "$unit")" = "$checksum"
     assert_current_release
     schema="$(awk '/^CURRENT_SCHEMA_VERSION = / {print $3}' src/ocpp_csms/schema.py)"
     [[ "$schema" =~ ^[1-9][0-9]*$ ]]
     sed -i "s/^CURRENT_SCHEMA_VERSION = $schema$/CURRENT_SCHEMA_VERSION = $((schema+1))/" src/ocpp_csms/schema.py
     git commit -qam 'fixture: advance schema without staging'
-    run_timed_deploy schema-advance handoff --no-private-diag-probe
+    run_timed_deploy schema-advance handoff "${fixture[@]}"
     assert_current_release
     test -f "$data/schemas/$schema/ocpp-csms.sqlite3"
     test -f "$data/schemas/$((schema+1))/ocpp-csms.sqlite3"

@@ -66,7 +66,7 @@ if __name__ == "__main__":
         if os.getenv("VARIANT") and label == "same-schema-activation" and not int(status):
             config = record["plays"][0]["configuration"]
             detail = config["by_source_us"]
-            if sum(detail.values()) != config["elapsed_us"] or not any(
-                source.startswith("receiver:") for source in detail
-            ):
+            seen = {key.split(":", 1)[0] for key in detail}
+            required = {"discover", "boot", "receiver", "socket"}
+            if sum(detail.values()) != config["elapsed_us"] or not required <= seen:
                 raise SystemExit("Missing or inconsistent configuration evidence")
