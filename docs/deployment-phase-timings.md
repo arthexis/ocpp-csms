@@ -56,6 +56,30 @@ and same-schema activation with a damaged candidate unit, then unstaged schema
 advance. Managed uninstall and retention of the previous data directory
 separate trials. OS packages and caches can remain warm. Compare the printed
 sample count, median, minimum and maximum in milliseconds by variant and label.
+Metrics prefixed task_ sum task execution. Only handoff_ms measures the
+verified critical interval.
 The phases-* artifacts retain plays, wrapper totals, receipts and status,
 including APT and writer fault fixtures. A historical PR base can have only
 legacy receipts. Timings are observations, never speed thresholds.
+
+## Hosted pilot
+
+[Run 51648759337](https://github.com/arthexis/ocpp-csms/actions/runs/51648759337)
+used two samples per variant. Read the verified interval from the raw
+OCPP_TOTAL records. The pilot summary used the same key for task sums and
+verified intervals, corrected by the task_ prefix in subsequent runs.
+
+| Seconds, median [range] | Before | After |
+| --- | --- | --- |
+| Clean | 49.621 [44.121–55.121] | 44.824 [44.513–45.135] |
+| Unchanged | 30.185 [29.974–30.395] | 30.568 [28.381–32.755] |
+| Stage | 22.643 [22.346–22.939] | 21.324 [20.819–21.828] |
+| Activation | 34.607 [33.101–36.113] | 33.015 [31.855–34.174] |
+| Paired stage + activation | 57.250 [55.447–59.052] | 54.338 [52.674–56.002] |
+| Verified activation interval | 2.115 [2.065–2.164] | 2.090 [2.024–2.155] |
+| Schema advance | 43.487 [42.493–44.480] | 41.222 [40.070–42.373] |
+
+Activation wheel/release tasks declined from 2.260 to 1.416 s. Configuration
+(9.359 s) and preflight (8.661 s) dominated the remaining activation work.
+The unchanged result varied in both directions. Small samples and warm caches
+limit causal claims, particularly for clean installs and the verified interval.

@@ -30,7 +30,7 @@ def summarize(records):
                 group.setdefault(key, []).append(r["total"][key])
         for play in r["plays"]:
             for phase, counts in play.items():
-                group.setdefault(phase + "_ms", []).append(counts["elapsed_us"] / 1000)
+                group.setdefault("task_" + phase + "_ms", []).append(counts["elapsed_us"] / 1000)
     for (variant, label), metrics in sorted(groups.items()):
         for metric, samples in sorted(metrics.items()):
             print(variant, label, metric, len(samples), statistics.median(samples),

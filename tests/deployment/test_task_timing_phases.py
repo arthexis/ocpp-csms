@@ -124,3 +124,18 @@ def test_failed_and_rescued_tasks_survive_without_arguments(monkeypatch):
     assert phases["handoff"]["failed"] == phases["recovery"]["ok"] == 1
     assert all(data["elapsed_us"] >= 0 for data in phases.values())
     assert "PRIVATE" not in str(lines)
+
+
+def test_summary_separates_verified_interval_from_handoff_task_sum(capsys):
+    summarize = runpy.run_path(str(Path(__file__).with_name("phase_receipt.py")))["summarize"]
+    records = [
+        {"status": 0, "variant": "after", "label": label,
+         "total": {"elapsed_ms": 8000, "handoff_ms": verified},
+         "plays": [{"handoff": {"elapsed_us": 4000000}}]}
+        for label, verified in [("upgrade", 2000), ("unchanged", None)]
+    ]
+    summarize(records)
+    lines = capsys.readouterr().out.splitlines()
+    assert "after upgrade handoff_ms 1 2000 2000 2000" in lines
+    assert "after upgrade task_handoff_ms 1 4000.0 4000.0 4000.0" in lines
+    assert not any("unchanged handoff_ms" in line for line in lines)
