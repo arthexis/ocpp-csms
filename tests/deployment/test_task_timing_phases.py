@@ -96,3 +96,46 @@ def test_handoff_phases_ignore_skipped_stops_and_reset_between_attempts(monkeypa
     step("Stop existing OCPP CSMS service")
     step("Verify candidate OCPP CSMS listener and application status")
     assert sum("PHASE [stop]" in line for line in lines) == 1
+
+
+def test_failed_and_rescued_tasks_survive_without_arguments(monkeypatch):
+    import json
+
+    lines = []
+    callback = ModuleType("ansible.plugins.callback")
+    callback.CallbackBase = object
+    monkeypatch.setitem(sys.modules, "ansible.plugins.callback", callback)
+    plugin = runpy.run_path(str(CALLBACK))["CallbackModule"]()
+    plugin._display = SimpleNamespace(display=lines.append)
+    for name, source, fail in [
+        ("Preflight all appliance runtime packages before CSMS cutover", "install", False),
+        ("Build OCPP CSMS application wheel", "release_build", False),
+        ("Verify selected storage as systemd service user", "cutover", True),
+        ("Restart previous managed service after pre-activation failure", "cutover", False),
+        ("Remove unused pending systemd unit", "cutover", False),
+    ]:
+        task = SimpleNamespace(_uuid=name, get_name=lambda: name, get_path=lambda: source + ".yml:4")
+        plugin.v2_playbook_on_task_start(task, False)
+        result = SimpleNamespace(_task=task, _result={"failed": fail, "stdout": "PRIVATE"})
+        (plugin.v2_runner_on_failed if fail else plugin.v2_runner_on_ok)(result)
+    plugin.v2_playbook_on_stats(None)
+    phases = json.loads(lines[-1].removeprefix("OCPP_PHASES "))
+    assert set(phases) == {"apt", "wheel_release", "handoff", "recovery", "cleanup"}
+    assert phases["handoff"]["failed"] == phases["recovery"]["ok"] == 1
+    assert all(data["elapsed_us"] >= 0 for data in phases.values())
+    assert "PRIVATE" not in str(lines)
+
+
+def test_summary_separates_verified_interval_from_handoff_task_sum(capsys):
+    summarize = runpy.run_path(str(Path(__file__).with_name("phase_receipt.py")))["summarize"]
+    records = [
+        {"status": 0, "variant": "after", "label": label,
+         "total": {"elapsed_ms": 8000, "handoff_ms": verified},
+         "plays": [{"handoff": {"elapsed_us": 4000000}}]}
+        for label, verified in [("upgrade", 2000), ("unchanged", None)]
+    ]
+    summarize(records)
+    lines = capsys.readouterr().out.splitlines()
+    assert "after upgrade handoff_ms 1 2000 2000 2000" in lines
+    assert "after upgrade task_handoff_ms 1 4000.0 4000.0 4000.0" in lines
+    assert not any("unchanged handoff_ms" in line for line in lines)

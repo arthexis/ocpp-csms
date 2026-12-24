@@ -34,17 +34,41 @@
 - name: Resolve durable provider policy before release preparation
   ansible.builtin.include_tasks: mcp_policy.yml
 
+# Recheck all five paths in one target process. Never infer convergence from
+# a release name or a previous stage. Keep file's original creation/repair
+# semantics for drift and check mode, and never follow a substituted leaf.
+- name: Inspect release base directories together
+  ansible.builtin.command:
+    argv: "{{ ['python3', '-I', '-c', inspect_directories] + ocpp_csms_base_directories }}"
+  vars:
+    inspect_directories: |
+      import os
+      import stat
+      import sys
+
+      ready = True
+      for path in sys.argv[1:]:
+          try:
+              mode = os.lstat(path).st_mode
+          except FileNotFoundError:
+              ready = False
+              continue
+          if not stat.S_ISDIR(mode):
+              raise SystemExit(f"unsafe release base directory: {path}")
+          if stat.S_IMODE(mode) != 0o755:
+              ready = False
+      print("ready" if ready else "reconcile")
+  register: ocpp_csms_base_state
+  changed_when: false
+  check_mode: false
+
 - name: Create OCPP CSMS base directories
   ansible.builtin.file:
     path: "{{ item }}"
     state: directory
     mode: "0755"
-  loop:
-    - "{{ ocpp_csms_prefix }}"
-    - "{{ ocpp_csms_data_dir }}"
-    - "{{ ocpp_csms_releases_dir }}"
-    - "{{ ocpp_csms_builds_dir }}"
-    - "{{ ocpp_csms_candidate_dir }}"
+  loop: "{{ ocpp_csms_base_directories }}"
+  when: ansible_check_mode or ocpp_csms_base_state.stdout != 'ready'
 
 # Existing releases are immutable: validate actual files and imports, never markers.
 - name: Inspect immutable release directory

@@ -162,7 +162,8 @@
       failed_when: ocpp_csms_discover_idle.stdout | trim not in ['ActiveState=inactive', 'ActiveState=failed']
 
     - name: Start critical handoff timer
-      ansible.builtin.command: date +%s%N
+      ansible.builtin.command:
+        argv: [python3, -I, -c, "import time; print(time.monotonic_ns())"]
       register: ocpp_csms_handoff_start
       changed_when: false
       when: ocpp_csms_timing_file is defined
@@ -246,7 +247,8 @@
       changed_when: false
 
     - name: End critical handoff timer after health verification
-      ansible.builtin.command: date +%s%N
+      ansible.builtin.command:
+        argv: [python3, -I, -c, "import time; print(time.monotonic_ns())"]
       register: ocpp_csms_handoff_end
       changed_when: false
       when: ocpp_csms_timing_file is defined

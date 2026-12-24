@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 # Used only by disposable integration fixtures. Timing evidence is mandatory,
 # but wall-clock performance is observational, not a flaky runner-speed gate.
+phase_collector="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/phase_receipt.py"
+collect_phases() {
+  if [[ -n "${CSMS_EVIDENCE:-}" ]]; then
+    python3 "$phase_collector" "$@"
+  fi
+}
+
 run_timed_deploy() (
   set -euo pipefail
   label="$1"
@@ -8,10 +15,18 @@ run_timed_deploy() (
   shift 2
   receipt="$(mktemp)"
   trap 'rm -f "$receipt"' EXIT
-  if ! ./deploy.sh "$@" | tee "$receipt"; then
+  set +e
+  ./deploy.sh "$@" | tee "$receipt"
+  statuses=("${PIPESTATUS[@]}")
+  set -e
+  evidence_status=0
+  collect_phases "$label" "${statuses[0]}" "$receipt" || evidence_status=$?
+  if (( statuses[0] )); then
     echo "::error::Deployment failed for $label" >&2
-    exit 1
+    exit "${statuses[0]}"
   fi
+  test "$evidence_status" = 0
+  test "${statuses[1]}" = 0
   test "$(grep -cE '^OCPP deployment finished in [0-9]+s$' "$receipt")" = 1
   test "$(grep -cE '^OCPP critical handoff time' "$receipt")" = 1
   case "$expected" in

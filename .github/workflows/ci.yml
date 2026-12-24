@@ -192,6 +192,8 @@ jobs:
 
 
   ansible_integration:
+    env:
+      CSMS_EVIDENCE: /tmp/csms-phases.jsonl
     name: Ansible deployment and recovery
     timeout-minutes: 25
     needs: changes
@@ -233,12 +235,22 @@ jobs:
         shell: bash
         run: bash tests/deployment/uninstall_diagnostics.sh
 
+      - name: Preserve structured deployment receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phases-${{ github.job }}
+          path: /tmp/csms-phases.jsonl
+          if-no-files-found: error
+
       - name: Show service logs on failure
         if: failure()
         run: sudo journalctl -u ocpp-csms.service --no-pager -n 100 || true
 
 
   ansible_schema_advance:
+    env:
+      CSMS_EVIDENCE: /tmp/csms-phases.jsonl
     name: Schema isolation and downgrade protection
     timeout-minutes: 25
     needs: changes
@@ -295,6 +307,14 @@ jobs:
       - name: Verify no rollback after new-schema writer start
         shell: bash
         run: (cd /tmp/ocpp-csms-schema-advance && bash tests/deployment/writer_boundary_faults.sh create)
+
+      - name: Preserve structured deployment receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phases-${{ github.job }}
+          path: /tmp/csms-phases.jsonl
+          if-no-files-found: error
 
       - name: Show service logs on failure
         if: failure()
@@ -367,6 +387,7 @@ jobs:
       - ubuntu
       - ansible
       - ansible_integration
+      - deployment_benchmark
       - ansible_schema_advance
       - discover_systemd
     if: always()
@@ -383,6 +404,7 @@ jobs:
           UBUNTU_RESULT: ${{ needs.ubuntu.result }}
           ANSIBLE_RESULT: ${{ needs.ansible.result }}
           ANSIBLE_INTEGRATION_RESULT: ${{ needs.ansible_integration.result }}
+          BENCHMARK_RESULT: ${{ needs.deployment_benchmark.result }}
           ANSIBLE_SCHEMA_ADVANCE_RESULT: ${{ needs.ansible_schema_advance.result }}
           DISCOVER_SYSTEMD_RESULT: ${{ needs.discover_systemd.result }}
         run: |
@@ -411,6 +433,8 @@ jobs:
             exit 1
           fi
 
+          test "$BENCHMARK_RESULT" = success
+
           if [[ "$ANSIBLE_INTEGRATION_RESULT" != "success" ]]; then
             echo "Ansible integration did not succeed: $ANSIBLE_INTEGRATION_RESULT"
             exit 1
@@ -430,3 +454,29 @@ jobs:
             echo "Ansible validation did not succeed: $ANSIBLE_RESULT"
             exit 1
           fi
+
+
+  deployment_benchmark:
+    name: Repeated isolated deployment timings
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      CSMS_EVIDENCE: /tmp/csms-phases.jsonl
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 -m pip install --user ansible-core
+      - run: bash tests/deployment/benchmark.sh
+      - name: Report median and range in milliseconds
+        if: always()
+        run: python3 tests/deployment/phase_receipt.py summary
+      - name: Preserve structured deployment receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phases-${{ github.job }}
+          path: /tmp/csms-phases.jsonl
+          if-no-files-found: error

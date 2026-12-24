@@ -215,7 +215,7 @@ run_playbook() {
 }
 
 report_timing() {
-    duration=$(($(date +%s) - started_at))
+    duration=$((($(monotonic_ms) - started_at) / 1000))
     printf 'OCPP deployment finished in %ds\n' "$duration"
     if [ ! -s "$timing_file" ]; then
         printf 'OCPP critical handoff time: n/a (no verified handoff)\n'
@@ -230,6 +230,7 @@ report_timing() {
                 # Normalize decimal leading zeroes before shell arithmetic.
                 critical_ms=${critical_ms#"${critical_ms%%[!0]*}"}
                 critical_ms=${critical_ms:-0}
+                verified_ms=$critical_ms
                 printf 'OCPP critical handoff time: %d.%03ds (stop requested to verified recovery)\n' \
                     "$((critical_ms / 1000))" "$((critical_ms % 1000))"
                 return
@@ -238,13 +239,28 @@ report_timing() {
     printf 'OCPP critical handoff time unavailable (invalid measurement)\n'
 }
 
+monotonic_ms() {
+    python3 -I -c 'import time; print(time.monotonic_ns() // 1000000)'
+}
+
+finish_deployment() {
+    exit_code=$?
+    trap - EXIT
+    set +e
+    if [ -n "${timing_file:-}" ]; then rm -f "$timing_file"; fi
+    ended_at=$(monotonic_ms)
+    if [ -n "$ended_at" ] && [ -n "$started_at" ]; then
+        printf 'OCPP_TOTAL {"mode":"%s","elapsed_ms":%s,"exit_code":%s,"handoff_ms":%s}\n' \
+            "$mode" "$((ended_at - started_at))" "$exit_code" "${verified_ms:-null}"
+    fi
+    exit "$exit_code"
+}
+
 run_timed_playbook() {
     timing_file=$(mktemp) || return 1
-    trap 'rm -f "$timing_file"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    started_at=$(date +%s) || return 1
     playbook_status=0
     timed_playbook=$1
     shift
@@ -322,6 +338,13 @@ main() {
     # Do not inherit a group-writable caller umask. Private state still uses
     # its own stricter umask. No owner lock or other mutation for rejected CLI.
     umask 022
+    case "$mode" in
+        install|stage|expose)
+            started_at=$(monotonic_ms) || started_at=
+            timing_file=
+            verified_ms=null
+            trap finish_deployment EXIT ;;
+    esac
     acquire_owner_lock
     dispatch "$@"
 }

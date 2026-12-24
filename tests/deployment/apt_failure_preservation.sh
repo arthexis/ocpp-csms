@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+source "$(dirname "${BASH_SOURCE[0]}")/timing_receipts.sh"
 
 # Run only on the disposable GitHub Actions runner, after schema_aware_upgrade.sh has
 # installed and verified a healthy CSMS. Never run against a field appliance.
@@ -50,6 +51,8 @@ trap 'rm -f "$log"; git -C "$root" worktree remove --force "$fixture" 2>/dev/nul
 if (cd "$fixture" && ./deploy.sh) >"$log" 2>&1; then
   echo "::error::APT fault unexpectedly allowed deployment" >&2
   exit 1
+else
+  collect_phases apt-failure "$?" "$log"
 fi
 # Require a meaningful APT failure, not a false positive from another task.
 grep -F 'ocpp-csms-ci-nonexistent-package' "$log" >/dev/null || {
