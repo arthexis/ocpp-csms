@@ -53,3 +53,37 @@ class ChargingRecovery(unittest.TestCase):
             restored[key] = {"databases": {pin: "b" * 64}, "source_heads": {SOURCE: 8}}.get(key, "b" * 64)
             self.assertRaises(AssertionError, compare, rules, captured, restored, witnesses)
         self.assertRaises(AssertionError, compare, rules, captured, captured.copy(), [])
+
+
+    def test_client_only_restore_requires_explicit_absence_and_export(self):
+        class Rules:
+            require = staticmethod(lambda ok: None if ok else (_ for _ in ()).throw(ValueError("invalid")))
+            def fields(self, row, keys):
+                self.require(type(row) is dict and set(row) == set(keys))
+            def sha(self, value):
+                self.require(type(value) is str and len(value) == 64 and
+                             all(c in "0123456789abcdef" for c in value))
+        import copy
+        rules = Rules()
+        pin = "a" * 64
+        row = dict(csms_schema=pin, source_heads={SOURCE: 9}, consumer_inventory=pin,
+                   postgresql=dict(role="client-only", local_server_absent=True,
+                                   local_data_absent=True, local_consumers_absent=True))
+        witnesses = [measure([page(0, [2, 6, 9])], source_id="demo", recovered_head=9)]
+        compare = PROFILE["verify_client_only_roundtrip"]
+        compare(rules, row, copy.deepcopy(row), witnesses)
+        self.assertEqual(set(PROFILE["build_client_only_authorities"]()[1]), {"csms"})
+        for key in ("local_server_absent", "local_data_absent", "local_consumers_absent"):
+            unknown = copy.deepcopy(row)
+            unknown["postgresql"][key] = False
+            with self.assertRaises(ValueError):
+                compare(rules, unknown, unknown, witnesses)
+        drift = copy.deepcopy(row)
+        drift["consumer_inventory"] = "b" * 64
+        with self.assertRaises(ValueError):
+            compare(rules, row, drift, witnesses)
+        with self.assertRaises(ValueError):
+            compare(rules, row, row, [])
+        mixed = dict(row, databases={pin: pin})
+        with self.assertRaises(ValueError):
+            compare(rules, mixed, mixed, witnesses)
