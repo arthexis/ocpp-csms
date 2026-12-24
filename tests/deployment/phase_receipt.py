@@ -31,6 +31,16 @@ def summarize(records):
         for play in r["plays"]:
             for phase, counts in play.items():
                 group.setdefault("task_" + phase + "_ms", []).append(counts["elapsed_us"] / 1000)
+            config = play.get("configuration", {})
+            if "by_source_us" in config:
+                components = {}
+                for source, elapsed in config["by_source_us"].items():
+                    key = source.split(":", 1)[0]
+                    components[key] = components.get(key, 0) + elapsed
+                if sum(components.values()) != config["elapsed_us"]:
+                    raise ValueError("configuration timings do not reconcile")
+                for key, elapsed in components.items():
+                    group.setdefault("config_" + key + "_ms", []).append(elapsed / 1000)
     for (variant, label), metrics in sorted(groups.items()):
         for metric, samples in sorted(metrics.items()):
             print(variant, label, metric, len(samples), statistics.median(samples),
@@ -53,3 +63,10 @@ if __name__ == "__main__":
         if label != "clean-install" or os.getenv("VARIANT"):
             if not record["plays"] or record.get("total", {}).get("exit_code") != int(status):
                 raise SystemExit("Missing phase evidence or incorrect deploy status")
+        if os.getenv("VARIANT") and label == "same-schema-activation" and not int(status):
+            config = record["plays"][0]["configuration"]
+            detail = config["by_source_us"]
+            if sum(detail.values()) != config["elapsed_us"] or not any(
+                source.startswith("receiver:") for source in detail
+            ):
+                raise SystemExit("Missing or inconsistent configuration evidence")

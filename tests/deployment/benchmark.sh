@@ -18,11 +18,11 @@ for sample in before-1 after-1 after-2 before-2; do
     git config --local user.email ci@example.invalid
     git config --local user.name 'CI Fixture'
     if [[ $VARIANT == before ]]; then
-      # Pin the reviewed #442 wheel build in this disposable worktree only.
-      # Both variants use identical preflight and live release checks.
-      git restore --source=7075e86514020ae761324690c987e1d974dbfc37 -- \
-        ansible/roles/ocpp_csms/tasks/release_build.yml
-      git commit -qam 'fixture: compare release preparation with separate build tasks'
+      # Compare only the configuration tasks. Keep identical timing on both sides.
+      git restore --source=0262d81405fd17919192c18c77458e72a71aaae7 -- \
+        ansible/roles/ocpp_discover/tasks/main.yml \
+        ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml
+      git commit -qam 'fixture: compare configuration with separate module invocations'
     fi
     run_timed_deploy clean-install handoff --no-private-diag-probe
     assert_current_release

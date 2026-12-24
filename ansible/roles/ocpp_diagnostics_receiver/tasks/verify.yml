@@ -1,9 +1,9 @@
 ---
 - name: Verify diagnostic receiver socket is enabled and listening
   become: true
-  ansible.builtin.command:
-    argv: [systemctl, "{{ item }}", ocpp-csms-diagnose.socket]
-  loop: [is-enabled, is-active]
+  ansible.builtin.shell: >-
+    systemctl is-enabled ocpp-csms-diagnose.socket &&
+    systemctl is-active ocpp-csms-diagnose.socket
   changed_when: false
 
 - name: Confirm socket activation serves the receiver HTTP protocol

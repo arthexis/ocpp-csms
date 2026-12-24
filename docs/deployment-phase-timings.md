@@ -126,3 +126,37 @@ single regular application wheel in the original directory can reach the
 installer. Package index policy, pip check, import ownership, Reports and
 the live handoff gates remain independent checks. No build or validation
 result is cached by this optimization.
+
+## Configuration follow-up
+
+The gway-003 activation of 0262d81405fd reported 43,890,278 µs for
+configuration (50 successful and 20 skipped tasks), within 149,250 ms
+of deploy.sh time. The verified stop-to-health interval was 10,179 ms.
+Configuration is the fallback category for tasks outside the other named
+phases. It includes Reports runtime access, TLS, selected archive setup,
+Discover installation after handoff, diagnostics and include overhead.
+The preceding stage recorded 6,748,937 µs (6 successful, 7 skipped).
+The two executions have different branches and cache state. Subtracting
+them cannot identify the cost of a particular role.
+
+The retained field output omitted individual TIMING lines. Exact historical
+task attribution is unavailable. The [#443 hosted job](https://github.com/arthexis/ocpp-csms/actions/runs/51655963834/job/159673390314)
+shows repeated file checks, separate link resolution, unit rendering and
+verification, service convergence and receiver setup. Its timings cannot be
+extrapolated to an ARM appliance. The new benchmark pins only the two affected
+task files to 0262d81 in disposable before worktrees. Both variants use the
+same callback, release preparation, writer handoff and recovery.
+
+OCPP_PHASES now retains configuration.by_source_us. Each key is a fixed
+component and YAML task line number for the checked-out revision. Repeated
+entries accumulate. Unknown or excess locations go to other. Sum these
+microseconds once to reconcile configuration.elapsed_us. Keep the entire
+JSON line when capturing receipts. CI prints config_*_ms summaries by
+component. No extra commands, persistent logs or task arguments are needed.
+
+Six local samples per variant (ABBA repeated three times, ansible-core 2.17,
+disposable sysfs-like link, executable and schema paths) gave median summed
+Discover input and command-resolution task times of 2.29 s [1.94–2.77]
+before and 0.81 s [0.69–1.01] after. The measurement excludes the separate
+live storage gate, actual link mutation and systemd. The reduced number of
+module calls preserves both systemctl probes and the optional protocol check.
