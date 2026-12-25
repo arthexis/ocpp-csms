@@ -28,6 +28,8 @@ for sample in before-1 after-1 after-2 before-2; do
       # Compare only the configuration tasks. Keep identical timing on both sides.
       git restore --source=0262d81405fd17919192c18c77458e72a71aaae7 -- \
         ansible/roles/ocpp_discover/tasks/main.yml \
+        ansible/roles/ocpp_discover/tasks/on-demand.yml \
+        ansible/roles/ocpp_diagnostics_receiver/tasks/main.yml \
         ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml
       git commit -qam 'fixture: compare configuration with separate module invocations'
     fi
@@ -35,7 +37,12 @@ for sample in before-1 after-1 after-2 before-2; do
     assert_current_release
     old="$(readlink -f "$owner/current")"
     pid="$(systemctl show ocpp-csms.service -p MainPID --value)"
+    upload=/var/lib/ocpp-csms/diagnostics
+    timestamp="$(stat -c %z "$upload")"
     run_timed_deploy unchanged-reinstall unchanged "${fixture[@]}"
+    if [[ $VARIANT == after ]]; then
+      test "$(stat -c %z "$upload")" = "$timestamp"
+    fi
     git commit --allow-empty -qm 'fixture: same schema'
     candidate="$owner/releases/$(git rev-parse --short=12 HEAD)"
     test ! -e "$candidate"
@@ -53,7 +60,10 @@ for sample in before-1 after-1 after-2 before-2; do
     [[ "$schema" =~ ^[1-9][0-9]*$ ]]
     sed -i "s/^CURRENT_SCHEMA_VERSION = $schema$/CURRENT_SCHEMA_VERSION = $((schema+1))/" src/ocpp_csms/schema.py
     git commit -qam 'fixture: advance schema without staging'
+    # Exercise the repair path on both sides, only on this disposable runner.
+    sudo setfacl -x "d:u:$(id -u)" "$upload"
     run_timed_deploy schema-advance handoff "${fixture[@]}"
+    getfacl -cpnE -- "$upload" | grep -Fx "default:user:$(id -u):rwx"
     assert_current_release
     test -f "$data/schemas/$schema/ocpp-csms.sqlite3"
     test -f "$data/schemas/$((schema+1))/ocpp-csms.sqlite3"

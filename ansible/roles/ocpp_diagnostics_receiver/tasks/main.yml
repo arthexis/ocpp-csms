@@ -1,4 +1,48 @@
 ---
+# Only skip directory and ACL mutations when all live postconditions hold.
+- name: Inspect diagnostic directory ownership, mode and inherited permissions
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - -c
+      - |
+        import grp
+        import os
+        import pwd
+        import stat
+        import subprocess
+        import sys
+
+        parent, upload, user = sys.argv[1:]
+        uid = pwd.getpwnam(user).pw_uid
+        gid = grp.getgrnam("www-data").gr_gid
+        ready = True
+        for path, owner, group, mode in ((parent, 0, 0, 0o755), (upload, uid, gid, 0o2770)):
+            try:
+                info = os.lstat(path)
+            except FileNotFoundError:
+                ready = False
+                continue
+            if not stat.S_ISDIR(info.st_mode):
+                raise SystemExit("unsafe diagnostics directory")
+            if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (owner, group, mode):
+                ready = False
+        if ready:
+            acl = subprocess.check_output(
+                ["getfacl", "-cpnE", "--", upload], text=True, env=dict(os.environ, LC_ALL="C"))
+            required = {f"user:{uid}:rwx", "mask::rwx", f"default:user:{uid}:rwx",
+                        f"default:group:{gid}:rwx", "default:mask::rwx"}
+            ready = required.issubset(acl.splitlines())
+        print("ready" if ready else "reconcile")
+      - /var/lib/ocpp-csms
+      - /var/lib/ocpp-csms/diagnostics
+      - "{{ ocpp_csms_service_user }}"
+  register: ocpp_receiver_layout
+  changed_when: false
+  check_mode: false
+
 - name: Create diagnostics parent
   ansible.builtin.file:
     path: /var/lib/ocpp-csms
@@ -6,6 +50,8 @@
     owner: root
     group: root
     mode: "0755"
+  when: ansible_check_mode or ocpp_receiver_layout.stdout != 'ready'
+
 - name: Create upload directory
   ansible.builtin.file:
     path: /var/lib/ocpp-csms/diagnostics
@@ -13,10 +59,14 @@
     owner: "{{ ocpp_csms_service_user }}"
     group: www-data
     mode: "2770"
+  when: ansible_check_mode or ocpp_receiver_layout.stdout != 'ready'
+
 - name: Grant inherited upload ACL
   ansible.builtin.command:
     argv: [setfacl, -m, "u:{{ ocpp_csms_service_user }}:rwx,d:u:{{ ocpp_csms_service_user }}:rwx,d:g:www-data:rwx", /var/lib/ocpp-csms/diagnostics]
   changed_when: false
+  when: ansible_check_mode or ocpp_receiver_layout.stdout != 'ready'
+
 - name: Install systemd diagnostic service
   ansible.builtin.copy:
     dest: /etc/systemd/system/ocpp-csms-diagnose.service

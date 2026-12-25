@@ -35,16 +35,26 @@
     name: ocpp-discover-restore.service
     enabled: true
 
-- name: Verify commissioning unit is disabled
+# Query on-disk enablement and live state separately in one module call.
+- name: Verify commissioning stays disabled and inactive and boot recovery is enabled
   ansible.builtin.command:
-    argv: [systemctl, is-enabled, "{{ ocpp_discover_service_name }}"]
-  changed_when: false
-  failed_when: ocpp_discover_on_demand_enabled.stdout | trim != 'disabled'
-  register: ocpp_discover_on_demand_enabled
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - -c
+      - |
+        import subprocess
+        import sys
 
-- name: Verify commissioning unit is inactive
-  ansible.builtin.command:
-    argv: [systemctl, is-active, "{{ ocpp_discover_service_name }}"]
+        commissioning = sys.argv[1]
+        for unit, probe, expected, rc in (
+            (commissioning, "is-enabled", "disabled", 1),
+            (commissioning, "is-active", "inactive", 3),
+            ("ocpp-discover-restore.service", "is-enabled", "enabled", 0),
+        ):
+            result = subprocess.run(["systemctl", probe, "--", unit], text=True, stdout=subprocess.PIPE)
+            if result.returncode != rc or result.stdout.strip() != expected:
+                raise SystemExit(f"{unit} {probe}: expected {expected}, got {result.stdout.strip()} (rc={result.returncode})")
+      - "{{ ocpp_discover_service_name }}"
   changed_when: false
-  failed_when: ocpp_discover_on_demand_active.stdout | trim != 'inactive'
-  register: ocpp_discover_on_demand_active

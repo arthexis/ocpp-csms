@@ -143,7 +143,7 @@ The retained field output omitted individual TIMING lines. Exact historical
 task attribution is unavailable. The [#443 hosted job](https://github.com/arthexis/ocpp-csms/actions/runs/51655963834/job/159673390314)
 shows repeated file checks, separate link resolution, unit rendering and
 verification, service convergence and receiver setup. Its timings cannot be
-extrapolated to an ARM appliance. The new benchmark pins only the two affected
+extrapolated to an ARM appliance. The new benchmark pins only the four affected
 task files to 0262d81 in disposable before worktrees. Both variants use the
 same callback, release preparation, writer handoff and recovery.
 
@@ -165,3 +165,11 @@ The hosted comparison explicitly selects the disposable ocppci0 dummy
 interface and loopback listener on both sides. Require Discover, boot
 recovery, receiver and socket timing in each same-schema activation. A
 runner without eth0 would otherwise silently skip the Discover role.
+
+Before skipping directory and ACL reconciliation, inspect both real directories,
+numeric ownership, modes, access and default ACL entries and both masks.
+An unreadable ACL or symlink fails the inspection. The hosted fixture checks
+unchanged upload directory ctime on reinstall and removes one default ACL
+before schema advance on both sides to exercise repair. The boot check queries
+commissioning enablement and activity plus recovery enablement in one module
+call without starting either unit. No state is reused across deployments.
