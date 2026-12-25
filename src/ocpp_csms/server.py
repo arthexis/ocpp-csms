@@ -14,7 +14,7 @@ from typing import Any
 import websockets
 from websockets.server import WebSocketServerProtocol
 
-from ocpp_csms import wired_listener
+from ocpp_csms import shadow, wired_listener
 from ocpp_csms.connector_query import physical_connector_ids
 from ocpp_csms.evidence.store import DATABASE_FILENAME
 from ocpp_csms.control import ControlServer, control_socket_path
@@ -61,6 +61,12 @@ class RecordedWebSocket:
     def __init__(self, websocket: Any) -> None:
         self.websocket = websocket
         self.last_frame: Any = None
+        self.window = None
+
+    async def send(self, reply: Any) -> None:
+        await self.websocket.send(reply)
+        if self.window is not None:
+            self.window.pair(self.last_frame, reply)
 
     async def recv(self) -> Any:
         self.last_frame = await self.websocket.recv()
@@ -341,8 +347,12 @@ class CSMSServer:
                 details=details,
             )
             connected = True
+            if os.getenv("OCPP_SHADOW_STATION") == charge_point_id:
+                connection.window = shadow.start(charge_point_id, self.transactions.data_dir)
             await session.start()
         finally:
+            if connection.window is not None:
+                connection.window.close()
             if self._active_sessions.get(charge_point_id) is session:
                 # If the old close failed before shutting down the old socket,
                 # preserve its live owner. Never resurrect a closed connection.
