@@ -57,16 +57,24 @@ if __name__ == "__main__":
             record = extract(stream)
         record.update(label=label, status=int(status), variant=os.getenv("VARIANT", "candidate"),
                       trial=os.getenv("TRIAL", "1"))
+        if os.getenv("BASELINE"):
+            record["baseline"] = os.environ["BASELINE"]
         with path.open("a") as output:
             print(json.dumps(record), file=output)
         # The actual PR base in schema_aware_upgrade can predate structured timing.
         if label != "clean-install" or os.getenv("VARIANT"):
             if not record["plays"] or record.get("total", {}).get("exit_code") != int(status):
                 raise SystemExit("Missing phase evidence or incorrect deploy status")
-        if os.getenv("VARIANT") and label == "same-schema-activation" and not int(status):
+        if os.getenv("VARIANT") and label in {
+            "clean-install", "unchanged-reinstall", "same-schema-activation", "schema-advance",
+        } and not int(status):
             config = record["plays"][0]["configuration"]
             detail = config["by_source_us"]
             seen = {key.split(":", 1)[0] for key in detail}
             required = {"discover", "boot", "receiver", "socket"}
+            if record["variant"] == "after":
+                required.add("unit_check")
+                if ("provision" in seen) != (label in {"clean-install", "schema-advance"}):
+                    raise SystemExit("Unexpected Discover provisioning path: " + label)
             if sum(detail.values()) != config["elapsed_us"] or not required <= seen:
                 raise SystemExit("Missing or inconsistent configuration evidence")

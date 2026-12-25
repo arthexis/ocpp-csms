@@ -37,6 +37,8 @@ _CONFIG_FILES = {
     "ocpp_csms/tasks/persistent_config.yml": "tls",
     "ocpp_csms/tasks/reports_access.yml": "reports",
     "ocpp_discover/tasks/main.yml": "discover",
+    "ocpp_discover/tasks/inspect.yml": "unit_check",
+    "ocpp_discover/tasks/provision.yml": "provision",
     "ocpp_discover/tasks/on-demand.yml": "boot",
     "ocpp_discover/tasks/dhcp.yml": "dhcp",
     "ocpp_diagnostics_receiver/tasks/main.yml": "receiver",

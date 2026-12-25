@@ -143,7 +143,7 @@ The retained field output omitted individual TIMING lines. Exact historical
 task attribution is unavailable. The [#443 hosted job](https://github.com/arthexis/ocpp-csms/actions/runs/51655963834/job/159673390314)
 shows repeated file checks, separate link resolution, unit rendering and
 verification, service convergence and receiver setup. Its timings cannot be
-extrapolated to an ARM appliance. The new benchmark pins only the four affected
+extrapolated to an ARM appliance. The initial benchmark pinned the four affected
 task files to 0262d81 in disposable before worktrees. Both variants use the
 same callback, release preparation, writer handoff and recovery.
 
@@ -173,3 +173,31 @@ unchanged upload directory ctime on reinstall and removes one default ACL
 before schema advance on both sides to exercise repair. The boot check queries
 commissioning enablement and activity plus recovery enablement in one module
 call without starting either unit. No state is reused across deployments.
+
+### Discover unit provisioning versus runtime upgrades
+
+Only the two static systemd units are reusable. Their commands follow the
+validated current release link. A commit ID in a comment formerly dirtied
+the commissioning unit on every upgrade. Existing installations with that
+comment take the provisioning path once. No persisted "ready" marker or
+user-writable candidate authorizes reuse.
+
+Each update renders both desired templates in memory and checks the installed
+bytes against SHA-256, single-link regular files, root ownership and 0644
+modes. The manager must report the expected fragments, no drop-ins or pending
+reload, inactive oneshots and the correct boot policy. Run systemd-analyze
+verify against both live units. Missing or different units trigger candidate
+validation, controller-sourced installation, systemd convergence and a second
+live check. Unsafe file types, failed probes or unresolved drift fail the play.
+The independent storage, identity, firewall, inherited network, lifecycle,
+executable resolution, boot state and DHCP checks still run on updates.
+Nothing starts commissioning or recovery during provisioning.
+
+The hosted ABBA comparison now uses f44f3e8 (the pre-split revision) when
+available and otherwise the original #443 baseline after squash. Record the
+full baseline SHA in each sample. Compare the same four task files plus the
+commissioning template. Configuration includes unit_check on each activation
+and provision only on clean install and schema advance in this fixture.
+Candidate template rendering still counts as staging. Sum discover, boot,
+dhcp, unit_check and provision per sample before computing configuration
+subtotals. Keep the verified stop-to-health measurement separate.
