@@ -46,47 +46,6 @@
       OCPP Discover requires a Debian-family appliance with a valid charger-facing
       interface and listener port.
 
-- name: Inspect OCPP Discover charger-facing interface
-  ansible.builtin.stat:
-    path: "/sys/class/net/{{ ocpp_discover_interface }}"
-  register: ocpp_discover_interface_state
-
-- name: Require OCPP Discover charger-facing interface
-  ansible.builtin.assert:
-    that:
-      - ocpp_discover_interface_state.stat.exists
-    fail_msg: >-
-      Configured OCPP Discover interface {{ ocpp_discover_interface }} does not
-      exist on this appliance.
-
-- name: Verify active immutable CSMS Python runtime exists
-  ansible.builtin.stat:
-    path: "{{ ocpp_discover_python }}"
-  register: ocpp_discover_python_state
-
-- name: Require active immutable CSMS Python runtime
-  ansible.builtin.assert:
-    that:
-      - ocpp_discover_python_state.stat.exists
-      - ocpp_discover_python_state.stat.executable
-    fail_msg: >-
-      OCPP Discover requires the active Ansible-managed CSMS release runtime at
-      {{ ocpp_discover_python }}. Converge the ocpp_csms role first.
-
-- name: Verify active immutable OCPP Discover command exists
-  ansible.builtin.stat:
-    path: "{{ ocpp_discover_runtime_command }}"
-  register: ocpp_discover_runtime_command_state
-
-- name: Require active immutable OCPP Discover command
-  ansible.builtin.assert:
-    that:
-      - ocpp_discover_runtime_command_state.stat.exists
-      - ocpp_discover_runtime_command_state.stat.executable
-    fail_msg: >-
-      OCPP Discover command is missing from the active CSMS release at
-      {{ ocpp_discover_runtime_command }}.
-
 - name: Assert Discover follows the selected CSMS service storage
   ansible.builtin.assert:
     that:
@@ -96,19 +55,34 @@
       Discover must use the active CSMS schema-selected data directory.
       Converge the ocpp_csms role first; do not supply an independent Discover data path.
 
-- name: Inspect shared OCPP CSMS data directory
-  ansible.builtin.stat:
-    path: "{{ ocpp_discover_data_dir }}"
-  register: ocpp_discover_data_dir_state
+# Reinspect all inputs as the deployment user on every invocation. Sysfs and
+# venv executables normally use symlinks, but the schema directory must not.
+- name: Check Discover interface, active executables and selected data directory
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - -c
+      - |
+        import os
+        import stat
+        import sys
 
-- name: Require shared OCPP CSMS data directory
-  ansible.builtin.assert:
-    that:
-      - ocpp_discover_data_dir_state.stat.exists
-      - ocpp_discover_data_dir_state.stat.isdir
-    fail_msg: >-
-      OCPP Discover requires the CSMS data directory at
-      {{ ocpp_discover_data_dir }}. Converge the ocpp_csms role first.
+        interface, python, command, data = sys.argv[1:]
+        if not stat.S_ISDIR(os.stat(interface).st_mode):
+            raise SystemExit("invalid Discover network interface")
+        for executable in (python, command):
+            if not stat.S_ISREG(os.stat(executable).st_mode) or not os.access(executable, os.X_OK):
+                raise SystemExit(f"invalid Discover executable: {executable}")
+        if not stat.S_ISDIR(os.lstat(data).st_mode):
+            raise SystemExit("expected a real CSMS data directory")
+      - "/sys/class/net/{{ ocpp_discover_interface }}"
+      - "{{ ocpp_discover_python }}"
+      - "{{ ocpp_discover_runtime_command }}"
+      - "{{ ocpp_discover_data_dir }}"
+  check_mode: false
+  changed_when: false
 
 - name: Verify running CSMS storage and read-only evidence database before Discover mutation
   ansible.builtin.command:
@@ -130,30 +104,23 @@
     state: link
     force: true
 
-- name: Resolve stable OCPP Discover command target
+- name: Resolve stable and active Discover command targets together
   ansible.builtin.command:
     argv:
       - readlink
-      - -f
+      - -e
+      - --
       - "{{ ocpp_discover_command_path }}"
-  register: ocpp_discover_command_resolved
-  changed_when: false
-
-- name: Resolve active OCPP Discover release command
-  ansible.builtin.command:
-    argv:
-      - readlink
-      - -f
       - "{{ ocpp_discover_runtime_command }}"
-  register: ocpp_discover_runtime_command_resolved
+  register: ocpp_discover_targets
   changed_when: false
 
 - name: Assert stable OCPP Discover command target
   ansible.builtin.assert:
     that:
-      - ocpp_discover_command_resolved.stdout == ocpp_discover_runtime_command_resolved.stdout
-    fail_msg: >-
-      Stable OCPP Discover command does not resolve to the active current release.
+      - ocpp_discover_targets.stdout_lines | length == 2
+      - ocpp_discover_targets.stdout_lines[0] == ocpp_discover_targets.stdout_lines[1]
+    fail_msg: Stable OCPP Discover command does not resolve to the active current release.
 
 - name: Check on-demand qualification for direct role calls
   ansible.builtin.import_tasks: qualification.yml
@@ -232,36 +199,14 @@
           + (['--duplicate-recovery'] + ocpp_discover_duplicate_recovery if ocpp_discover_duplicate_recovery else []) }}
   changed_when: false
 
-- name: Ensure OCPP Discover candidate directory exists
-  ansible.builtin.file:
-    path: "{{ ocpp_discover_candidate_dir }}"
-    state: directory
-    mode: "0755"
+- name: Revalidate installed Discover integration on every update
+  ansible.builtin.import_tasks: inspect.yml
 
-- name: Render candidate OCPP Discover systemd unit
-  ansible.builtin.template:
-    src: ocpp-discover.service.j2
-    dest: "{{ ocpp_discover_candidate_service_path }}"
-    mode: "0644"
+- name: Provision Discover units on first install or drift
+  ansible.builtin.include_tasks: provision.yml
+  when: ansible_check_mode or ocpp_discover_units.stdout != 'verified'
 
-- name: Verify candidate OCPP Discover systemd unit
-  ansible.builtin.command:
-    argv:
-      - systemd-analyze
-      - verify
-      - "{{ ocpp_discover_candidate_service_path }}"
-  changed_when: false
-
-- name: Install live OCPP Discover systemd unit
-  become: true
-  ansible.builtin.copy:
-    src: "{{ ocpp_discover_candidate_service_path }}"
-    dest: "{{ ocpp_discover_service_path }}"
-    remote_src: true
-    mode: "0644"
-  register: ocpp_discover_unit_install
-
-- name: Converge on-demand Discover boot integration
+- name: Verify on-demand Discover boot integration on every update
   ansible.builtin.include_tasks: on-demand.yml
 
 - name: Converge optional Discover DHCP server

@@ -1,9 +1,21 @@
 ---
 - name: Verify diagnostic receiver socket is enabled and listening
   become: true
+  # Observe both on-disk enablement and live state without converging the
+  # unit again. Return the first failed probe's actual systemctl status.
   ansible.builtin.command:
-    argv: [systemctl, "{{ item }}", ocpp-csms-diagnose.socket]
-  loop: [is-enabled, is-active]
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - -c
+      - |
+        import subprocess
+
+        for probe in ("is-enabled", "is-active"):
+            result = subprocess.run(["systemctl", probe, "ocpp-csms-diagnose.socket"])
+            if result.returncode:
+                raise SystemExit(result.returncode)
   changed_when: false
 
 - name: Confirm socket activation serves the receiver HTTP protocol

@@ -1,0 +1,16 @@
+---
+- name: Compare live Discover units with both freshly rendered templates and systemd
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/inspect_units.py') }}"
+      - "{{ ocpp_discover_service_path }}"
+      - /etc/systemd/system/ocpp-discover-restore.service
+      - "{{ lookup('ansible.builtin.template', 'ocpp-discover.service.j2') | hash('sha256') }}"
+      - "{{ lookup('ansible.builtin.template', 'ocpp-discover-restore.service.j2') | hash('sha256') }}"
+  register: ocpp_discover_units
+  changed_when: false
+  check_mode: false

@@ -126,3 +126,78 @@ single regular application wheel in the original directory can reach the
 installer. Package index policy, pip check, import ownership, Reports and
 the live handoff gates remain independent checks. No build or validation
 result is cached by this optimization.
+
+## Configuration follow-up
+
+The gway-003 activation of 0262d81405fd reported 43,890,278 µs for
+configuration (50 successful and 20 skipped tasks), within 149,250 ms
+of deploy.sh time. The verified stop-to-health interval was 10,179 ms.
+Configuration is the fallback category for tasks outside the other named
+phases. It includes Reports runtime access, TLS, selected archive setup,
+Discover installation after handoff, diagnostics and include overhead.
+The preceding stage recorded 6,748,937 µs (6 successful, 7 skipped).
+The two executions have different branches and cache state. Subtracting
+them cannot identify the cost of a particular role.
+
+The retained field output omitted individual TIMING lines. Exact historical
+task attribution is unavailable. The [#443 hosted job](https://github.com/arthexis/ocpp-csms/actions/runs/51655963834/job/159673390314)
+shows repeated file checks, separate link resolution, unit rendering and
+verification, service convergence and receiver setup. Its timings cannot be
+extrapolated to an ARM appliance. The initial benchmark pinned the four affected
+task files to 0262d81 in disposable before worktrees. Both variants use the
+same callback, release preparation, writer handoff and recovery.
+
+OCPP_PHASES now retains configuration.by_source_us. Each key is a fixed
+component and YAML task line number for the checked-out revision. Repeated
+entries accumulate. Unknown or excess locations go to other. Sum these
+microseconds once to reconcile configuration.elapsed_us. Keep the entire
+JSON line when capturing receipts. CI prints config_*_ms summaries by
+component. No extra commands, persistent logs or task arguments are needed.
+
+Six local samples per variant (ABBA repeated three times, ansible-core 2.17,
+disposable sysfs-like link, executable and schema paths) gave median summed
+Discover input and command-resolution task times of 2.29 s [1.94–2.77]
+before and 0.81 s [0.69–1.01] after. The measurement excludes the separate
+live storage gate, actual link mutation and systemd. The reduced number of
+module calls preserves both systemctl probes and the optional protocol check.
+
+The hosted comparison explicitly selects the disposable ocppci0 dummy
+interface and loopback listener on both sides. Require Discover, boot
+recovery, receiver and socket timing in each same-schema activation. A
+runner without eth0 would otherwise silently skip the Discover role.
+
+Before skipping directory and ACL reconciliation, inspect both real directories,
+numeric ownership, modes, access and default ACL entries and both masks.
+An unreadable ACL or symlink fails the inspection. The hosted fixture checks
+unchanged upload directory ctime on reinstall and removes one default ACL
+before schema advance on both sides to exercise repair. The boot check queries
+commissioning enablement and activity plus recovery enablement in one module
+call without starting either unit. No state is reused across deployments.
+
+### Discover unit provisioning versus runtime upgrades
+
+Only the two static systemd units are reusable. Their commands follow the
+validated current release link. A commit ID in a comment formerly dirtied
+the commissioning unit on every upgrade. Existing installations with that
+comment take the provisioning path once. No persisted "ready" marker or
+user-writable candidate authorizes reuse.
+
+Each update renders both desired templates in memory and checks the installed
+bytes against SHA-256, single-link regular files, root ownership and 0644
+modes. The manager must report the expected fragments, no drop-ins or pending
+reload, inactive oneshots and the correct boot policy. Run systemd-analyze
+verify against both live units. Missing or different units trigger candidate
+validation, controller-sourced installation, systemd convergence and a second
+live check. Unsafe file types, failed probes or unresolved drift fail the play.
+The independent storage, identity, firewall, inherited network, lifecycle,
+executable resolution, boot state and DHCP checks still run on updates.
+Nothing starts commissioning or recovery during provisioning.
+
+The hosted ABBA comparison now uses f44f3e8 (the pre-split revision) when
+available and otherwise the original #443 baseline after squash. Record the
+full baseline SHA in each sample. Compare the same four task files plus the
+commissioning template. Configuration includes unit_check on each activation
+and provision only on clean install and schema advance in this fixture.
+Candidate template rendering still counts as staging. Sum discover, boot,
+dhcp, unit_check and provision per sample before computing configuration
+subtotals. Keep the verified stop-to-health measurement separate.

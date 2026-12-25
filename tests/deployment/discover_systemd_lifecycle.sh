@@ -241,16 +241,31 @@ assert_idle
 [[ "$(snapshot)" == "$before" ]] || fail "no-op modified Discover persistent state"
 assert_nft_unchanged
 
-# Upgrade the unit without launching commissioning.
+# Upgrade the runtime without touching either identical unit.
+unit_files=(/etc/systemd/system/ocpp-discover{,-restore}.service)
+unit_metadata="$(stat -c '%i %z' "${unit_files[@]}")"
+old_runtime="$(readlink -e /usr/local/bin/ocpp-discover)"
 git worktree add --detach "$tmp/same-schema" HEAD
 git -C "$tmp/same-schema" -c user.name='Stage A CI' -c user.email='ci@example.invalid' \
     commit --allow-empty -qm 'fixture: same-schema release upgrade'
 old_unit="$(sudo cat /etc/systemd/system/ocpp-discover.service)"
 (cd "$tmp/same-schema" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
 assert_idle
-[[ "$(sudo cat /etc/systemd/system/ocpp-discover.service)" != "$old_unit" ]] || fail "same-schema unit did not advance"
+[[ "$(sudo cat /etc/systemd/system/ocpp-discover.service)" == "$old_unit" ]] || fail "same-schema unit changed"
+[[ "$(stat -c '%i %z' "${unit_files[@]}")" == "$unit_metadata" ]] || fail "unit metadata changed"
+runtime="$(readlink -e /usr/local/bin/ocpp-discover)"
+revision="$(git -C "$tmp/same-schema" rev-parse --short=12 HEAD)"
+[[ "$runtime" != "$old_runtime" && "$runtime" == "$HOME/.local/share/ocpp-csms/releases/$revision/venv/bin/ocpp-discover" ]] ||
+  fail "Discover executable did not follow the active release"
+# Force drift on the same release, without changing service behavior.
+sudo sha256sum "${unit_files[@]}" >"$tmp/expected-units"
+echo '# unexpected local change' | sudo tee -a "${unit_files[1]}" >/dev/null
+sudo chmod 0600 "${unit_files[0]}"
 pid="$(discover_pid)"
 (cd "$tmp/same-schema" && ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true)
+sudo sha256sum -c "$tmp/expected-units"
+[[ "$(stat -c '%u:%g:%a' "${unit_files[0]}")" == 0:0:644 ]] || fail "ownership or mode drift"
+assert_idle
 [[ "$(discover_pid)" == "$pid" ]] || fail "same-release redeploy restarted Discover"
 [[ "$(snapshot)" == "$before" ]] || fail "same-schema upgrade changed Discover persistent state"
 assert_nft_unchanged

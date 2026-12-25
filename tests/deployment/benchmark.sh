@@ -8,7 +8,21 @@ owner="$HOME/.local/share/ocpp-csms"
 data="$HOME/ocpp-csms-data"
 scratch="$(mktemp -d)"
 [[ ! -e "$owner" && ! -L "$owner" && ! -e "$data" && ! -L "$data" ]]
-export VARIANT TRIAL
+# Never depend on the hosted runner's interface name or use its real uplink.
+[[ "$(id -u)" != 0 && ! -e /sys/class/net/ocppci0 && ! -e /etc/systemd/system/ocpp-discover.service ]]
+sudo ip link add ocppci0 type dummy
+trap 'sudo ip link del ocppci0' EXIT
+sudo ip link set ocppci0 up
+[[ -z "$(ip -o -4 addr show dev ocppci0)" ]]
+fixture=(--no-private-diag-probe -- -e ocpp_discover_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
+# Measure the incremental Discover change while the pre-split commit is
+# available. Squash merges may retain only the original #443 baseline.
+BASELINE=f44f3e819acac53d34d42e98d67c36099f3ca02b
+if ! git cat-file -e "$BASELINE^{commit}" 2>/dev/null; then
+  BASELINE=0262d81405fd17919192c18c77458e72a71aaae7
+fi
+echo "Configuration comparison baseline $BASELINE"
+export VARIANT TRIAL BASELINE
 for sample in before-1 after-1 after-2 before-2; do
   VARIANT="${sample%-*}"
   TRIAL="${sample#*-}"
@@ -18,35 +32,51 @@ for sample in before-1 after-1 after-2 before-2; do
     git config --local user.email ci@example.invalid
     git config --local user.name 'CI Fixture'
     if [[ $VARIANT == before ]]; then
-      # Pin the reviewed #442 wheel build in this disposable worktree only.
-      # Both variants use identical preflight and live release checks.
-      git restore --source=7075e86514020ae761324690c987e1d974dbfc37 -- \
-        ansible/roles/ocpp_csms/tasks/release_build.yml
-      git commit -qam 'fixture: compare release preparation with separate build tasks'
+      # Compare only the configuration tasks. Keep identical timing on both sides.
+      git restore --source="$BASELINE" -- \
+        ansible/roles/ocpp_discover/templates/ocpp-discover.service.j2 \
+        ansible/roles/ocpp_discover/tasks/main.yml \
+        ansible/roles/ocpp_discover/tasks/on-demand.yml \
+        ansible/roles/ocpp_diagnostics_receiver/tasks/main.yml \
+        ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml
+      git commit -qam 'fixture: compare configuration with separate module invocations'
     fi
-    run_timed_deploy clean-install handoff --no-private-diag-probe
+    run_timed_deploy clean-install handoff "${fixture[@]}"
     assert_current_release
     old="$(readlink -f "$owner/current")"
     pid="$(systemctl show ocpp-csms.service -p MainPID --value)"
-    run_timed_deploy unchanged-reinstall unchanged --no-private-diag-probe
+    upload=/var/lib/ocpp-csms/diagnostics
+    timestamp="$(stat -c %z "$upload")"
+    run_timed_deploy unchanged-reinstall unchanged "${fixture[@]}"
+    if [[ $VARIANT == after ]]; then
+      test "$(stat -c %z "$upload")" = "$timestamp"
+    fi
+    units=(/etc/systemd/system/ocpp-discover{,-restore}.service)
+    metadata="$(stat -c '%i %z' "${units[@]}")"
     git commit --allow-empty -qm 'fixture: same schema'
     candidate="$owner/releases/$(git rev-parse --short=12 HEAD)"
     test ! -e "$candidate"
-    run_timed_deploy stage unchanged --stage-only
+    run_timed_deploy stage unchanged --stage-only "${fixture[@]}"
     test -x "$candidate/venv/bin/ocpp-csms"
     test "$(readlink -f "$owner/current")" = "$old"
     test "$(systemctl show ocpp-csms.service -p MainPID --value)" = "$pid"
     unit="$owner/candidate/ocpp-csms.service"
     checksum="$(sha256sum "$unit")"
     printf 'invalid staged content\n' > "$unit"
-    run_timed_deploy same-schema-activation handoff --no-private-diag-probe
+    run_timed_deploy same-schema-activation handoff "${fixture[@]}"
     test "$(sha256sum "$unit")" = "$checksum"
+    if [[ $VARIANT == after ]]; then
+      test "$(stat -c '%i %z' "${units[@]}")" = "$metadata"
+    fi
     assert_current_release
     schema="$(awk '/^CURRENT_SCHEMA_VERSION = / {print $3}' src/ocpp_csms/schema.py)"
     [[ "$schema" =~ ^[1-9][0-9]*$ ]]
     sed -i "s/^CURRENT_SCHEMA_VERSION = $schema$/CURRENT_SCHEMA_VERSION = $((schema+1))/" src/ocpp_csms/schema.py
     git commit -qam 'fixture: advance schema without staging'
-    run_timed_deploy schema-advance handoff --no-private-diag-probe
+    # Exercise the repair path on both sides, only on this disposable runner.
+    sudo setfacl -x "d:u:$(id -u)" "$upload"
+    run_timed_deploy schema-advance handoff "${fixture[@]}"
+    getfacl -cpnE -- "$upload" | grep -Fx "default:user:$(id -u):rwx"
     assert_current_release
     test -f "$data/schemas/$schema/ocpp-csms.sqlite3"
     test -f "$data/schemas/$((schema+1))/ocpp-csms.sqlite3"
