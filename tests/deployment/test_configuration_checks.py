@@ -102,8 +102,8 @@ def test_receiver_layout(monkeypatch, capsys, fault, expected):
     from types import SimpleNamespace
 
     tasks = read_yaml(ROLES / "ocpp_diagnostics_receiver/tasks/main.yml")
-    probe = one_task(tasks, lambda t: t.get("register") == "ocpp_receiver_layout")
-    assert all(t["when"] == "ansible_check_mode or ocpp_receiver_layout.stdout != 'ready'"
+    probe = one_task(tasks, lambda t: t.get("register") == "ocpp_diagnostics_receiver_layout")
+    assert all(t["when"] == "ansible_check_mode or ocpp_diagnostics_receiver_layout.stdout != 'ready'"
                for t in tasks[1:4])
     parent, upload, _ = argv(probe)[5:]
 
