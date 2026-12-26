@@ -75,3 +75,15 @@ sudo systemctl start ocpp-csms
 ```
 
 Undo requires the matching post-reset verification record beside the archive, checks every archived file against its SHA-256 manifest, and verifies SQLite integrity and the expected schema. It preserves the displaced post-reset data directory as a separate sibling `-undo-displaced` directory instead of deleting it. If any evidence has changed since reset, **undo fails rather than overwriting it**; recover manually using a separate copy and compare the evidence. Never restore a snapshot into another host or schema without an independent recovery plan.
+
+### Client-only PostgreSQL hosts (GWay Box owner contract)
+
+A reviewed host that has only the PostgreSQL client and no local server, data
+or local-server consumers can select the explicit CSMS-only charging group.
+The owner must independently establish those three absence facts, inventory
+the consumers, and prove CSMS schema, source heads and export/replay across
+the isolated restore and final target. The consumer inventory digest must
+match. Unknown or mixed roles are not eligible; the existing logical
+PostgreSQL profile and its globals, roles, extensions and database evidence
+remain unchanged. The client-only profile never manufactures those facts or
+declares a PostgreSQL dump present.
