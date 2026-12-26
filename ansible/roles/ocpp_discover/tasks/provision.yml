@@ -1,0 +1,76 @@
+---
+- name: Ensure OCPP Discover candidate directory exists
+  ansible.builtin.file:
+    path: "{{ ocpp_discover_candidate_dir }}"
+    state: directory
+    mode: "0755"
+
+- name: Render candidate OCPP Discover systemd unit
+  ansible.builtin.template:
+    src: ocpp-discover.service.j2
+    dest: "{{ ocpp_discover_candidate_service_path }}"
+    mode: "0644"
+
+- name: Verify candidate OCPP Discover systemd unit
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - verify
+      - "{{ ocpp_discover_candidate_service_path }}"
+  changed_when: false
+
+- name: Render candidate boot-only address recovery unit
+  ansible.builtin.template:
+    src: ocpp-discover-restore.service.j2
+    dest: "{{ ocpp_discover_candidate_dir }}/ocpp-discover-restore.service"
+    mode: "0644"
+
+- name: Validate candidate boot-only unit
+  ansible.builtin.command:
+    argv:
+      - systemd-analyze
+      - verify
+      - "{{ ocpp_discover_candidate_dir }}/ocpp-discover-restore.service"
+  changed_when: false
+
+# Publish only from the controller templates. Never let a replacement of a
+# user-writable candidate between verification and copy select root unit bytes.
+- name: Install live OCPP Discover systemd unit
+  become: true
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.template', 'ocpp-discover.service.j2') }}"
+    dest: "{{ ocpp_discover_service_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install boot-only address recovery unit
+  become: true
+  ansible.builtin.copy:
+    content: "{{ lookup('ansible.builtin.template', 'ocpp-discover-restore.service.j2') }}"
+    dest: /etc/systemd/system/ocpp-discover-restore.service
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Keep commissioning stopped and disabled
+  become: true
+  ansible.builtin.systemd_service:
+    name: "{{ ocpp_discover_service_name }}"
+    enabled: false
+    daemon_reload: true
+
+- name: Enable boot-only recovery without starting it during deployment
+  become: true
+  ansible.builtin.systemd_service:
+    name: ocpp-discover-restore.service
+    enabled: true
+
+- name: Recheck both installed units after provisioning
+  ansible.builtin.import_tasks: inspect.yml
+  when: not ansible_check_mode
+
+- name: Require verified Discover integration after provisioning
+  ansible.builtin.assert:
+    that: ocpp_discover_units.stdout == 'verified'
+  when: not ansible_check_mode

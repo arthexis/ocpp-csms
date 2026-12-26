@@ -191,7 +191,14 @@ def test_fresh_policy_is_recorded_before_creating_legacy_footprint():
             < tasks.index("Persist first-install selected policy")
             < tasks.index("Ensure OCPP Discover persistent state directory exists")
             < tasks.index("Prepare OCPP Discover persistent integration"))
-    assert tasks.index("Verify inherited network state") < tasks.index("Install live OCPP Discover systemd unit")
+    assert (tasks.index("Verify inherited network state") < tasks.index("import_tasks: inspect.yml")
+            < tasks.index("include_tasks: provision.yml") < tasks.index("include_tasks: on-demand.yml")
+            < tasks.index("include_tasks: dhcp.yml"))
+    provision = (repo / "ansible/roles/ocpp_discover/tasks/provision.yml").read_text()
+    assert (provision.index("Verify candidate OCPP Discover systemd unit")
+            < provision.index("Validate candidate boot-only unit")
+            < provision.index("Install live OCPP Discover systemd unit")
+            < provision.index("import_tasks: inspect.yml"))
 
 
 def test_boot_readiness_wait_retries_transient_mainpid(tmp_path):

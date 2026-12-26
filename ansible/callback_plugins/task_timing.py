@@ -30,6 +30,34 @@ _HANDOFF_PHASES = {
 _HANDOFF_ORDER = ("stop", "storage", "systemd", "startup", "health")
 
 
+# Fixed identifiers keep controller paths and templated names out of receipts.
+_CONFIG_FILES = {
+    "playbooks/install.yml": "install",
+    "ocpp_csms/tasks/main.yml": "csms",
+    "ocpp_csms/tasks/persistent_config.yml": "tls",
+    "ocpp_csms/tasks/reports_access.yml": "reports",
+    "ocpp_discover/tasks/main.yml": "discover",
+    "ocpp_discover/tasks/inspect.yml": "unit_check",
+    "ocpp_discover/tasks/provision.yml": "provision",
+    "ocpp_discover/tasks/on-demand.yml": "boot",
+    "ocpp_discover/tasks/dhcp.yml": "dhcp",
+    "ocpp_diagnostics_receiver/tasks/main.yml": "receiver",
+    "ocpp_diagnostics_receiver/tasks/verify.yml": "socket",
+    "tasks/private-diagnostics.yml": "private",
+}
+
+
+def configuration_source(task):
+    path = getattr(task, "get_path", lambda: "")() or ""
+    filename, _, line = path.partition(":")
+    if not (line.isascii() and line.isdecimal() and len(line) <= 6):
+        return "other"
+    for suffix, component in _CONFIG_FILES.items():
+        if filename == suffix or filename.endswith("/" + suffix):
+            return f"{component}:{line}"
+    return "other"
+
+
 def phase_for(task, name):
     """Classify by source, including imported tasks. Never serialize task arguments."""
     path = getattr(task, "get_path", lambda: "")() or ""
@@ -109,7 +137,14 @@ class CallbackModule(CallbackBase):
             outcome = "skipped"
         phase = phase_for(task, name)
         record = self._phases.setdefault(phase, {"elapsed_us": 0})
-        record["elapsed_us"] += round(elapsed * 1_000_000)
+        elapsed_us = round(elapsed * 1_000_000)
+        record["elapsed_us"] += elapsed_us
+        if phase == "configuration":
+            sources = record.setdefault("by_source_us", {})
+            key = configuration_source(task)
+            if len(sources) >= 128 and key not in sources:
+                key = "other"
+            sources[key] = sources.get(key, 0) + elapsed_us
         record[outcome] = record.get(outcome, 0) + 1
         if name == "Start critical handoff timer":
             self._handoff_active = True

@@ -1,50 +1,24 @@
 ---
-- name: Render candidate boot-only address recovery unit
-  ansible.builtin.template:
-    src: ocpp-discover-restore.service.j2
-    dest: "{{ ocpp_discover_candidate_dir }}/ocpp-discover-restore.service"
-    mode: "0644"
-
-- name: Validate candidate boot-only unit
+# Query on-disk enablement and live state separately in one module call.
+- name: Verify commissioning stays disabled and inactive and boot recovery is enabled
   ansible.builtin.command:
     argv:
-      - systemd-analyze
-      - verify
-      - "{{ ocpp_discover_candidate_dir }}/ocpp-discover-restore.service"
+      - /usr/bin/python3
+      - -I
+      - -B
+      - -c
+      - |
+        import subprocess
+        import sys
+
+        commissioning = sys.argv[1]
+        for unit, probe, expected, rc in (
+            (commissioning, "is-enabled", "disabled", 1),
+            (commissioning, "is-active", "inactive", 3),
+            ("ocpp-discover-restore.service", "is-enabled", "enabled", 0),
+        ):
+            result = subprocess.run(["systemctl", probe, "--", unit], text=True, stdout=subprocess.PIPE)
+            if result.returncode != rc or result.stdout.strip() != expected:
+                raise SystemExit(f"{unit} {probe}: expected {expected}, got {result.stdout.strip()} (rc={result.returncode})")
+      - "{{ ocpp_discover_service_name }}"
   changed_when: false
-
-- name: Install boot-only address recovery unit
-  become: true
-  ansible.builtin.copy:
-    src: "{{ ocpp_discover_candidate_dir }}/ocpp-discover-restore.service"
-    dest: /etc/systemd/system/ocpp-discover-restore.service
-    remote_src: true
-    mode: "0644"
-  register: ocpp_discover_restore_unit
-
-- name: Keep commissioning stopped and disabled
-  become: true
-  ansible.builtin.systemd_service:
-    name: "{{ ocpp_discover_service_name }}"
-    enabled: false
-    daemon_reload: "{{ ocpp_discover_unit_install.changed or ocpp_discover_restore_unit.changed }}"
-
-- name: Enable boot-only recovery without starting it during deployment
-  become: true
-  ansible.builtin.systemd_service:
-    name: ocpp-discover-restore.service
-    enabled: true
-
-- name: Verify commissioning unit is disabled
-  ansible.builtin.command:
-    argv: [systemctl, is-enabled, "{{ ocpp_discover_service_name }}"]
-  changed_when: false
-  failed_when: ocpp_discover_on_demand_enabled.stdout | trim != 'disabled'
-  register: ocpp_discover_on_demand_enabled
-
-- name: Verify commissioning unit is inactive
-  ansible.builtin.command:
-    argv: [systemctl, is-active, "{{ ocpp_discover_service_name }}"]
-  changed_when: false
-  failed_when: ocpp_discover_on_demand_active.stdout | trim != 'inactive'
-  register: ocpp_discover_on_demand_active
