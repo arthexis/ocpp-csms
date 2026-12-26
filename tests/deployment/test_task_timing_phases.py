@@ -139,3 +139,35 @@ def test_summary_separates_verified_interval_from_handoff_task_sum(capsys):
     assert "after upgrade handoff_ms 1 2000 2000 2000" in lines
     assert "after upgrade task_handoff_ms 1 4000.0 4000.0 4000.0" in lines
     assert not any("unchanged handoff_ms" in line for line in lines)
+
+
+def test_configuration_source_breakdown_is_bounded_and_reconciles(monkeypatch, capsys):
+    import json
+    callback = ModuleType("ansible.plugins.callback")
+    callback.CallbackBase = object
+    monkeypatch.setitem(sys.modules, "ansible.plugins.callback", callback)
+    plugin = runpy.run_path(str(CALLBACK))["CallbackModule"]()
+    output = []
+    plugin._display = SimpleNamespace(display=output.append)
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    for path in ["ocpp_discover/tasks/main.yml:49"] * 2 + [
+        "ocpp_diagnostics_receiver/tasks/verify.yml:2", "secret.yml:1",
+        "ocpp_discover/tasks/main.yml:secret",
+    ]:
+        task = SimpleNamespace(_uuid=path, get_name=lambda: "PRIVATE",
+                               get_path=lambda: "/private/" + path)
+        plugin.v2_playbook_on_task_start(task, False)
+        clock[0] += 0.125
+        plugin.v2_runner_on_ok(SimpleNamespace(_task=task, _result={}))
+    plugin.v2_playbook_on_stats(None)
+    receipt = output[-1]
+    assert all(key not in receipt for key in ("PRIVATE", "/private/", "secret"))
+    phases = json.loads(receipt.removeprefix("OCPP_PHASES "))
+    config = phases["configuration"]
+    assert config["by_source_us"] == {"discover:49": 250000, "socket:2": 125000, "other": 250000}
+    assert sum(config["by_source_us"].values()) == config["elapsed_us"]
+    summarize = runpy.run_path(str(Path(__file__).with_name("phase_receipt.py")))["summarize"]
+    summarize([{"status": 0, "variant": "after", "label": "upgrade",
+                "total": {"elapsed_ms": 800, "handoff_ms": None}, "plays": [phases]}])
+    assert "after upgrade config_discover_ms 1 250.0 250.0 250.0" in capsys.readouterr().out
