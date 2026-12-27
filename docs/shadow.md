@@ -79,3 +79,29 @@ arming, rejected credentials, an accepted start at 100 Wh, a 6135 Wh
 sample and a stop at 6140 Wh. The pinned native reader compares each
 response and the stopped register. The test does not claim that either
 system's stored energy projection equals the other.
+
+### Explicit absent policy (Linux x86-64, transaction observer only)
+
+The default is still CSV. A missing CSV fails that trial. Never create an
+empty CSV to stand in for absence: it changes classic authorization.
+Only for an already verified allow-all installation, select
+`OCPP_TRANSACTION_SHADOW_POLICY=absent-v1` alongside the single station
+before startup. Unknown values disable the observer. Use the same exclusive
+arm ticket and idle checks. The data directory must belong to the CSMS
+user, without group or other write access. Do not relax permissions or
+change the live directory to meet this prerequisite.
+
+Pair only with Blood 77c67533cdcda7d3c3924a49f8a2074f2bcfbaea or a reviewed
+compatible build, with a separately reviewed unit using --live-absent-v1,
+no LoadCredential or credentials directory and all original isolation and
+limits. The first line is exactly `RFID ABSENT-V1` plus LF. There is no
+fallback. See the [reader contract](https://github.com/arthexis/ocpp-blood/blob/77c67533cdcda7d3c3924a49f8a2074f2bcfbaea/shadow/x86-64.md).
+
+The worker pins and watches the directory before checking absence. It
+requires a missing leaf and a valid allow-all classic loader result at
+arming, during capture and before every FIFO write including END. Policy
+events (even transient creation), directory replacement, watch loss and
+overflow abort the attempt. As with CSV, check both terminal producer
+state and the native summary. A direct accepted start, scoped meter and
+matching stop can yield three matches with zero Authorize messages.
+No RFID decision for an unobserved Authorize is inferred.

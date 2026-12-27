@@ -169,7 +169,7 @@ jobs:
           work="$(mktemp -d)"
           src="$work/src"
           mkdir "$src"
-          curl -fsSL --retry 3 https://codeload.github.com/arthexis/ocpp-blood/tar.gz/b858304478d14e956ffd68cac468d3e5634b5992 -o "$work/src.tgz"
+          curl -fsSL --retry 3 https://codeload.github.com/arthexis/ocpp-blood/tar.gz/77c67533cdcda7d3c3924a49f8a2074f2bcfbaea -o "$work/src.tgz"
           tar xzf "$work/src.tgz" -C "$src" --strip-components=1
           curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz -o "$work/compiler"
           echo "f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b  $work/compiler" | sha256sum -c -
