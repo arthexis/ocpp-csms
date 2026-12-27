@@ -74,7 +74,6 @@ def test_local_syn_requires_websocket_and_csms_proof(monkeypatch):
     candidate = field_candidate()
     receipt = field_receipt()
     applied = []
-    monkeypatch.setattr(first_contact.provisional, "local_syn_candidate", lambda *args, **kwargs: candidate)
     monkeypatch.setattr(first_contact.provisional, "apply", lambda value: applied.append(value))
     monkeypatch.setattr(first_contact.provisional, "remove", lambda: pytest.fail("proven redirect must remain live"))
     monkeypatch.setattr(first_contact.core, "capture_passive_tcp", lambda *args: "capture")
@@ -83,8 +82,8 @@ def test_local_syn_requires_websocket_and_csms_proof(monkeypatch):
     monkeypatch.setattr(first_contact, "_captured_source_ports", lambda *a: {39812})
     monkeypatch.setattr(first_contact, "_session_proven", lambda *a: True)
 
-    result = first_contact.run_discovery(
-        initial_evidence=FIELD_SYN,
+    result = first_contact._run_local_syn_discovery(
+        candidate=field_candidate(),
         data_dir="/data",
         state_dir="/run/ocpp-discover",
         interface="eth0",
@@ -102,15 +101,14 @@ def test_local_syn_requires_websocket_and_csms_proof(monkeypatch):
 def test_unproven_local_syn_redirect_is_removed(monkeypatch):
     candidate = field_candidate()
     removed = []
-    monkeypatch.setattr(first_contact.provisional, "local_syn_candidate", lambda *args, **kwargs: candidate)
     monkeypatch.setattr(first_contact.provisional, "apply", lambda value: None)
     monkeypatch.setattr(first_contact.provisional, "remove", lambda: removed.append(True))
     monkeypatch.setattr(first_contact.core, "capture_passive_tcp", lambda *args: "capture")
     monkeypatch.setattr(first_contact.core, "_websocket_receipt", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("no_plaintext_websocket_upgrade")))
 
     with pytest.raises(RuntimeError, match="provisional_redirect_unproven"):
-        first_contact.run_discovery(
-            initial_evidence=FIELD_SYN,
+        first_contact._run_local_syn_discovery(
+            candidate=field_candidate(),
             data_dir="/data",
             state_dir="/run/ocpp-discover",
             interface="eth0",
@@ -139,7 +137,6 @@ def test_external_plaintext_syn_becomes_exact_scoped_candidate(monkeypatch):
 
 def test_proof_is_scoped_to_exact_source_and_destination(monkeypatch):
     candidate = field_candidate()
-    monkeypatch.setattr(first_contact.provisional, "local_syn_candidate", lambda *a, **k: candidate)
     monkeypatch.setattr(first_contact.provisional, "apply", lambda c: None)
     monkeypatch.setattr(first_contact.core, "capture_passive_tcp", lambda *args: "capture")
     def parser(capture, **kwargs):
@@ -150,20 +147,19 @@ def test_proof_is_scoped_to_exact_source_and_destination(monkeypatch):
     monkeypatch.setattr(first_contact.core, "connected_chargers", lambda *a, **k: ["GSCSC082022110005X01"])
     monkeypatch.setattr(first_contact, "_captured_source_ports", lambda *a: {39812})
     monkeypatch.setattr(first_contact, "_session_proven", lambda *a: True)
-    result = first_contact.run_discovery(initial_evidence=FIELD_SYN, data_dir="data")
+    result = first_contact._run_local_syn_discovery(candidate=field_candidate(), data_dir="data")
     assert result.charger_id == "GSCSC082022110005X01"
 
 
 def test_other_connected_charger_does_not_prove_endpoint(monkeypatch):
     removed = []
-    monkeypatch.setattr(first_contact.provisional, "local_syn_candidate", lambda *a, **k: field_candidate())
     monkeypatch.setattr(first_contact.provisional, "apply", lambda c: None)
     monkeypatch.setattr(first_contact.provisional, "remove", lambda: removed.append(True))
     monkeypatch.setattr(first_contact.core, "capture_passive_tcp", lambda *a: "capture")
     monkeypatch.setattr(first_contact.core, "_websocket_receipt", lambda *a, **k: field_receipt())
     monkeypatch.setattr(first_contact.core, "connected_chargers", lambda *a, **k: ["OTHER-CHARGER"])
     with pytest.raises(RuntimeError, match="charger_connection_timeout"):
-        first_contact.run_discovery(initial_evidence=FIELD_SYN, data_dir="data", connect_timeout=0)
+        first_contact._run_local_syn_discovery(candidate=field_candidate(), data_dir="data", connect_timeout=0)
     assert removed == [True]
 
 
@@ -175,18 +171,16 @@ def test_local_8888_requires_explicit_opt_in(monkeypatch):
 
 def test_termination_removes_temporary_redirect(monkeypatch):
     removed = []
-    monkeypatch.setattr(first_contact.provisional, "local_syn_candidate", lambda *a, **k: field_candidate())
     monkeypatch.setattr(first_contact.provisional, "apply", lambda c: None)
     monkeypatch.setattr(first_contact.provisional, "remove", lambda: removed.append(True))
     monkeypatch.setattr(first_contact.core, "capture_passive_tcp", lambda *a: (_ for _ in ()).throw(SystemExit(143)))
     with pytest.raises(SystemExit):
-        first_contact.run_discovery(initial_evidence=FIELD_SYN, data_dir="data")
+        first_contact._run_local_syn_discovery(candidate=field_candidate(), data_dir="data")
     assert removed == [True]
 
 
 def test_connection_without_fresh_ocpp_is_not_proven(monkeypatch):
     removed = []
-    monkeypatch.setattr(first_contact.provisional, "local_syn_candidate", lambda *a, **k: field_candidate())
     monkeypatch.setattr(first_contact.provisional, "apply", lambda c: None)
     monkeypatch.setattr(first_contact.core, "connected_chargers", lambda *a: ["GSCSC082022110005X01"])
     monkeypatch.setattr(first_contact.provisional, "remove", lambda: removed.append(True))
@@ -196,7 +190,7 @@ def test_connection_without_fresh_ocpp_is_not_proven(monkeypatch):
     monkeypatch.setattr(first_contact, "_captured_source_ports", lambda *a: {39812})
     monkeypatch.setattr(first_contact, "_session_proven", lambda *a: False)
     with pytest.raises(RuntimeError, match="websocket_session_unproven"):
-        first_contact.run_discovery(initial_evidence=FIELD_SYN, data_dir="data", connect_timeout=0)
+        first_contact._run_local_syn_discovery(candidate=field_candidate(), data_dir="data", connect_timeout=0)
     assert removed == [True]
 
 
@@ -236,7 +230,6 @@ def test_failed_nft_apply_does_not_delete_uncreated_table(monkeypatch):
 
 
 def test_unrelated_connected_charger_does_not_prove_target(monkeypatch):
-    monkeypatch.setattr(first_contact.provisional, "local_syn_candidate", lambda *a, **k: field_candidate())
     monkeypatch.setattr(first_contact.provisional, "apply", lambda c: None)
     removed = []
     monkeypatch.setattr(first_contact.provisional, "remove", lambda: removed.append(True))
@@ -244,7 +237,7 @@ def test_unrelated_connected_charger_does_not_prove_target(monkeypatch):
     monkeypatch.setattr(first_contact.core, "_websocket_receipt", lambda *a, **k: field_receipt())
     monkeypatch.setattr(first_contact.core, "connected_chargers", lambda *a: ["OTHER-CHARGER"])
     with pytest.raises(RuntimeError, match="charger_connection_timeout"):
-        first_contact.run_discovery(initial_evidence=FIELD_SYN, data_dir="data", connect_timeout=0)
+        first_contact._run_local_syn_discovery(candidate=field_candidate(), data_dir="data", connect_timeout=0)
     assert removed == [True]
 
 

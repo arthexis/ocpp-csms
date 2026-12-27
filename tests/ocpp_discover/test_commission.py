@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ocpp_discover import commission, handoff, lifecycle, operator
+from ocpp_discover import __main__, commission, handoff, lifecycle, operator
 from tests.ocpp_discover.helpers import make_receipt
 
 
@@ -12,7 +12,8 @@ def profile(tmp_path, monkeypatch):
     data = dict(data_dir=tmp_path / "data", runtime_dir=tmp_path / "runtime",
                 persistent_dir=tmp_path / "persistent", interface="ocpp-test0",
                 listen_port=9100)
-    monkeypatch.setattr(lifecycle, "restore_addresses", lambda **kw: None)
+    monkeypatch.setattr(lifecycle, "restore_addresses", lambda **kw: pytest.fail("unexpected boot repair"))
+    monkeypatch.setattr(lifecycle, "check_on_demand", lambda **kw: None)
     monkeypatch.setattr(commission.routed_http_policy, "load_policy", lambda **kw: object())
     monkeypatch.setattr(commission.routed_http_runtime, "authorize_routed_http", lambda *a: None)
     return data
@@ -31,7 +32,7 @@ def test_direct_commission_defers_without_resident_retry(profile, monkeypatch):
     def attempt(**kw):
         seen.append(kw)
         raise RuntimeError("direct_no_unambiguous_tcp_attempt")
-    monkeypatch.setattr(commission.service, "_wait_then_discover", attempt)
+    monkeypatch.setattr(commission.service, "commission_direct", attempt)
     assert commission.commission(**profile, direct_pair=("10.1.2.3", "10.1.2.4")) == {
         "status": "deferred", "reason": "direct_no_unambiguous_tcp_attempt", "chargers": [],
     }
@@ -98,7 +99,7 @@ def test_restore_proven_address_journals_in_order(tmp_path, monkeypatch):
 
 
 def test_status_distinguishes_intentionally_inactive_tool(tmp_path, monkeypatch):
-    state = {"is-active": "inactive", "is-enabled": "disabled", "type": "oneshot"}
+    state = {"is-active": "inactive", "is-enabled": "static", "type": "oneshot"}
     monkeypatch.setattr(operator, "_systemctl_state", lambda service, action: state[action])
     report = operator.status_report(persistent_dir=tmp_path)
     assert report["lifecycle"] == "on_demand"
@@ -111,7 +112,7 @@ def test_operator_command_refuses_resident_unit(monkeypatch):
     seen = []
     monkeypatch.setattr(commission.subprocess, "run",
                         lambda argv, **kw: seen.append(argv) or SimpleNamespace(stdout="simple\n"))
-    assert commission.invoke([]) == 1
+    assert __main__.main(["commission"]) == 1
     assert len(seen) == 1
 
 def test_migration_rejects_journal_outside_installed_profile(tmp_path, monkeypatch):
@@ -143,7 +144,7 @@ def test_operator_preserves_deferred_outcome_on_successful_systemd_start(monkeyp
         assert "ExecMainStatus" in argv
         return SimpleNamespace(stdout=status + "\n")
     monkeypatch.setattr(commission.subprocess, "run", systemctl)
-    assert commission.invoke([]) == expected
+    assert __main__.main(["commission"]) == expected
     assert [argv[1] for argv in seen] == ["show", "start", "show"]
 
 

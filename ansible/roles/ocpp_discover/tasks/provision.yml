@@ -53,11 +53,9 @@
     group: root
     mode: "0644"
 
-- name: Keep commissioning stopped and disabled
+- name: Reload the static commissioning unit without starting it
   become: true
   ansible.builtin.systemd_service:
-    name: "{{ ocpp_discover_service_name }}"
-    enabled: false
     daemon_reload: true
 
 - name: Enable boot-only recovery without starting it during deployment

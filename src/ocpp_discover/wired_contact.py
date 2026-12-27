@@ -11,7 +11,7 @@ import re
 import socket
 import subprocess
 
-from ocpp_discover import diagnosis, direct_evidence, discover, first_contact, persistence, provisional, redirect
+from ocpp_discover import diagnosis, direct_evidence, discover, first_contact, provisional, redirect
 from ocpp_discover.capture import _bounded_tcpdump
 from ocpp_discover.redirect import RedirectReceipt
 from ocpp_discover.websocket import _TCP_PACKET, _tcp_blocks
@@ -152,6 +152,7 @@ def _apply_probe(candidate, seconds):
     if not redirect.listener_available(candidate.listen_port):
         raise RuntimeError("listener_unavailable")
     rules = f"""
+create table ip {_PROBE_TABLE}
 table ip {_PROBE_TABLE} {{
     set peers {{
         type ipv4_addr
@@ -207,16 +208,8 @@ def observe_persistent(*, scope: Scope, receipt: RedirectReceipt, data_dir,
                        tcp_seconds: float, connect_timeout: float):
     index = guard(scope, receipt.interface, redirecting=True)
     config = diagnosis.inspect_configuration(receipt)
-    if not config.configured_matches:
+    if not config.configured_matches or not config.live_table_present:
         raise RuntimeError("wired_contact_persistent_mismatch")
-    if not config.live_table_present:
-        if not redirect.listener_available(receipt.listen_port):
-            raise RuntimeError("listener_unavailable")
-        result = redirect._run_nft(
-            ["nft", "-f", "-"], input_text="create table ip ocpp_field_redirect\n" + persistence.render_persistent_ruleset(receipt),
-        )
-        if result.returncode:
-            raise redirect._nft_error(result, "wired_live_ruleset_restore_failed")
     _verify_live(receipt)
     watermark = first_contact._event_watermark(data_dir)
     observed = capture(scope, receipt.interface, tcp_seconds, port=receipt.destination_port)
@@ -323,7 +316,7 @@ def attempt(*, scope: Scope | None, interface: str, listen_port: int, data_dir,
         _apply_probe(candidate, math.ceil(tcp_seconds + 2 * connect_timeout + 5))
 
     result = first_contact._run_local_syn_discovery(
-        initial_evidence=observed, candidate=candidate, data_dir=data_dir,
+        candidate=candidate, data_dir=data_dir,
         tcp_seconds=tcp_seconds, connect_timeout=connect_timeout,
         apply_exact=apply_exact, remove_exact=remove_probe, expected_id=scope.charger_id,
         strict_wired=True,

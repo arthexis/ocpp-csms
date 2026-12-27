@@ -141,24 +141,6 @@ else:
 PY
 }
 snapshot() {
-  python3 - "$1" <<'PY'
-import hashlib
-from pathlib import Path
-import sqlite3
-import sys
-database = Path(sys.argv[1]).resolve(strict=True)
-connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)
-try:
-    connection.execute("PRAGMA query_only=ON")
-    if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-        raise SystemExit("SQLite integrity_check failed")
-    snapshot = "\n".join(connection.iterdump()).encode("utf-8")
-    print(hashlib.sha256(snapshot).hexdigest())
-finally:
-    connection.close()
-PY
-}
-snapshot() {
   sudo python3 - <<'PY'
 from hashlib import sha256
 from pathlib import Path
@@ -184,7 +166,7 @@ assert_idle() {
 }
 
 assert_on_demand() {
-  [[ "$(sudo systemctl is-enabled ocpp-discover.service || true)" == disabled ]] || fail "commissioning enabled at boot"
+  [[ "$(sudo systemctl is-enabled ocpp-discover.service)" == static ]] || fail "commissioning enabled at boot"
   [[ "$(sudo systemctl is-active ocpp-discover.service || true)" == inactive ]] || fail "commissioning not inactive"
   [[ "$(discover_pid)" == 0 ]] || fail "resident Discover process left running"
   [[ "$(sudo systemctl show ocpp-discover.service -p Type --value)" == oneshot ]] || fail "commissioning not oneshot"
@@ -193,15 +175,21 @@ assert_on_demand() {
   assert_nft_unchanged
 }
 
-# Fresh install defaults to disabled one-shot commissioning and finite restore.
+# Fresh install defaults to static one-shot commissioning and finite restore.
 ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 csms_pid="$(sudo systemctl show ocpp-csms.service -p MainPID --value)"
 assert_on_demand
 [[ "$(sudo cat /etc/ocpp-discover/lifecycle-mode)" == on_demand ]] || fail "fresh default not recorded"
 [[ -z "$(sudo systemctl show ocpp-discover.service -p ExecMainStartTimestamp --value)" ]] || fail "fresh install ran commissioning"
 fresh_snapshot="$(snapshot)"
+# Simulate the previous disabled one-shot. Upgrade must drop its install
+# target without activating commissioning or changing inherited state.
+printf '\n[Install]\nWantedBy=multi-user.target\n' | sudo tee -a /etc/systemd/system/ocpp-discover.service >/dev/null
+sudo systemctl daemon-reload
+[[ "$(sudo systemctl is-enabled ocpp-discover.service || true)" == disabled ]] || fail "invalid upgrade fixture"
 ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 assert_on_demand
+[[ -z "$(sudo systemctl show ocpp-discover.service -p ExecMainStartTimestamp --value)" ]] || fail "upgrade ran commissioning"
 [[ "$(snapshot)" == "$fresh_snapshot" ]] || fail "fresh default redeploy modified durable state"
 
 # Refuse legacy or ambiguous state before writer activation. Restore only
@@ -407,7 +395,7 @@ sudo systemctl start ocpp-discover-restore.service
 [[ "$(sudo systemctl show ocpp-discover-restore.service -p MainPID --value)" == 0 ]] || fail "boot restoration left process"
 # No peer on the dummy link: a bounded commissioning request must not claim success.
 # The CLI preserves exit 3 while systemd treats the deferred outcome as expected,
-# leaving the disabled unit inactive without a reset-failed or resident restart.
+# leaving the static unit inactive without a reset-failed or resident restart.
 commission_status=0
 timeout 90s sudo /usr/local/bin/ocpp-discover commission || commission_status=$?
 [[ "$commission_status" == 3 ]] || fail "quiet dummy commissioning did not defer"

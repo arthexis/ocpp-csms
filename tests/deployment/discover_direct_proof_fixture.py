@@ -79,9 +79,9 @@ def prove(root, interface, target, charger, mode):
     ):
         if mode.endswith("non_ocpp"):
             try:
-                service._wait_then_discover(
-                    data_dir=root / "csms", runtime_dir=root / "runtime", persistent_dir=state,
-                    interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=4,
+                service.commission_direct(
+                    data_dir=root / "csms", persistent_dir=state,
+                    interface=interface, listen_port=9000, arp_seconds=4,
                     tcp_seconds=3, connect_timeout=3, direct_pair=pair, duplicate_pair=replacement,
                 )
             except RuntimeError as exc:
@@ -98,9 +98,9 @@ def prove(root, interface, target, charger, mode):
                 assert "10.253.57.31" not in discover.interface_addresses(interface)
                 assert not duplicate_recovery.journal(state).exists()
             return
-        result = service._wait_then_discover(
-            data_dir=root / "csms", runtime_dir=root / "runtime", persistent_dir=state,
-            interface=interface, listen_port=9000, grace_seconds=0, arp_seconds=4,
+        result = service.commission_direct(
+            data_dir=root / "csms", persistent_dir=state,
+            interface=interface, listen_port=9000, arp_seconds=4,
             tcp_seconds=3, connect_timeout=3, direct_pair=pair, duplicate_pair=replacement,
         )
         assert result["chargers"] == ["CI-DC01"], result

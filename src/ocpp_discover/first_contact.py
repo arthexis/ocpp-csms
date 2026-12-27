@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 import re
 import signal
@@ -24,13 +23,6 @@ class ProvenDiscoveryResult:
 
     def to_json(self) -> dict[str, object]:
         return self.original.to_json()
-
-
-def _with_receipt(result: Any) -> Any:
-    receipt = getattr(result, "redirect", None)
-    if receipt is None or hasattr(result, "receipt"):
-        return result
-    return ProvenDiscoveryResult(getattr(result, "charger_id", None), receipt, result)
 
 
 def _event_watermark(data_dir: str | Path) -> int:
@@ -134,7 +126,7 @@ def prove_session(receipt, capture, data_dir, watermark, *, timeout, poll_interv
         time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
 
 
-def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.LocalSynCandidate, **kwargs):
+def _run_local_syn_discovery(*, candidate: provisional.LocalSynCandidate, **kwargs):
     """Redirect one bounded SYN scope and require matching WebSocket and CSMS proof."""
     data_dir = kwargs["data_dir"]
     tcp_seconds = float(kwargs.get("tcp_seconds", 15.0))
@@ -205,51 +197,3 @@ def _run_local_syn_discovery(*, initial_evidence: str, candidate: provisional.Lo
     finally:
         if previous_sigterm is not None:
             signal.signal(signal.SIGTERM, previous_sigterm)
-
-
-def run_discovery(*, initial_evidence: str, **kwargs):
-    """Run normal discovery, with a narrowly scoped plaintext-SYN path when available.
-
-    A fresh SYN to a supported plaintext non-listener port may justify one temporary exact-match
-    redirect. It never becomes persistent evidence by itself: the redirected retry must
-    expose a plaintext WebSocket identity and reach the CSMS before a receipt is returned.
-    Otherwise the temporary table is removed and the attempt fails.
-    """
-    if not initial_evidence:
-        raise ValueError("initial_evidence_required")
-
-    interface = str(kwargs.get("interface", "eth0"))
-    listen_port = int(kwargs.get("listen_port", 9000))
-    policy = kwargs.pop("routed_http_policy", None)
-    candidate = provisional.local_syn_candidate(
-        initial_evidence,
-        interface=interface,
-        listen_port=listen_port,
-        routed_http_policy=policy,
-    )
-    if candidate is not None:
-        return _run_local_syn_discovery(
-            initial_evidence=initial_evidence,
-            candidate=candidate,
-            routed_http_authorization=policy,
-            **kwargs,
-        )
-
-    capture_passive_tcp: Callable[[str, float], str] = core.capture_passive_tcp
-    used = False
-
-    def seeded_capture(interface: str, seconds: float) -> str:
-        nonlocal used
-        capture = capture_passive_tcp(interface, seconds)
-        if used:
-            return capture
-        used = True
-        return initial_evidence + capture
-
-    # run_discovery is synchronous and the service runs one discovery attempt at
-    # a time. Restore the module function even when discovery fails.
-    core.capture_passive_tcp = seeded_capture
-    try:
-        return _with_receipt(core.run_discovery(**kwargs))
-    finally:
-        core.capture_passive_tcp = capture_passive_tcp
