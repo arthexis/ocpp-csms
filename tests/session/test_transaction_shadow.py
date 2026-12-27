@@ -3,6 +3,7 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import websockets
@@ -110,14 +111,17 @@ def test_failed_delivery(tmp_path, monkeypatch, failure):
 def test_connected_station(tmp_path, monkeypatch, existing):
     monkeypatch.setenv("OCPP_TRANSACTION_SHADOW_STATION", "LAB")
     monkeypatch.delenv("OCPP_SHADOW_STATION", raising=False)
-    monkeypatch.setattr(arm, "ROOT", tmp_path)
+    live = os.getenv("TRIAL_LIVE") == "1"
+    root = Path("/run/ocpp-shadow-arm") if live else tmp_path
+    monkeypatch.setattr(arm, "ROOT", root)
     policy = tmp_path / "rfid.csv"
     policy.write_text("TEST,Example,true\nDENY,Other,false\n")
     server = CSMSServer("127.0.0.1", 0, TransactionArchive(tmp_path), EventStore(tmp_path))
     trial = server._trial
-    r, w = os.pipe()
-    os.set_blocking(w, False)
-    monkeypatch.setattr(arm.shadow, "_open", lambda: w)
+    if not live:
+        r, w = os.pipe()
+        os.set_blocking(w, False)
+        monkeypatch.setattr(arm.shadow, "_open", lambda: w)
 
     async def exchange(ws, mid, action, body):
         await ws.send(json.dumps([2, mid, action, body]))
@@ -126,7 +130,7 @@ def test_connected_station(tmp_path, monkeypatch, existing):
         return response[2]
 
     async def enable():
-        (tmp_path / "arm").write_text("LAB\n")
+        (root / "arm").write_text("LAB\n")
         assert await asyncio.to_thread(trial.armed.wait, 3)
 
     async def check():
@@ -140,9 +144,11 @@ def test_connected_station(tmp_path, monkeypatch, existing):
                     await enable()
                 async with websockets.connect(url+"OTHER", subprotocols=["ocpp1.6"]) as other:
                     await exchange(other, "other", "Authorize", {"idTag": "TEST"})
-                assert not trial.frames
+                assert not trial.frames and trial.auth is None
                 rejected = await exchange(ws, "bad", "Authorize", {"idTag": "DENY"})
                 assert rejected["idTagInfo"]["status"] == "Blocked"
+                denied = await exchange(ws, "no", "StartTransaction", dict(START, idTag="DENY"))
+                assert denied["transactionId"] == 0
                 assert await exchange(ws, "auth", "Authorize", {"idTag": "TEST"}) == ACCEPT
                 accepted = await exchange(ws, "start", "StartTransaction", START)
                 tx = accepted["transactionId"]
@@ -153,6 +159,11 @@ def test_connected_station(tmp_path, monkeypatch, existing):
                 await exchange(ws, "later", "Heartbeat", {})
 
     asyncio.run(check())
+    assert "DISARMED_SENT" in (root / "status.json").read_text()
+    assert not (root / "ready").exists()
+    assert not trial.frames
+    if live:
+        return
     data = os.read(r, 8192)
     os.close(r)
     assert data.endswith(b"END 4\n")
@@ -160,7 +171,6 @@ def test_connected_station(tmp_path, monkeypatch, existing):
     assert [row[1] for row in rows] == ["LAB"] * 4
     assert [row[2][2] for row in rows] == list(arm.ACTIONS)
     assert rows[1][3][2]["transactionId"] == rows[2][2][3]["transactionId"] == rows[3][2][3]["transactionId"]
-    assert "DISARMED_SENT" in (tmp_path / "status.json").read_text()
     if os.environ.get("TRIAL_NATIVE"):
         import subprocess
         result = subprocess.run([os.environ["TRIAL_NATIVE"], "--paired", str(policy)],

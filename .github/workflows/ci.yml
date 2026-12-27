@@ -181,6 +181,7 @@ jobs:
           fi
           (cd "$src" && python generate.py > "$work/table.blood" && bash server/build.sh "$work/build" "$work/table.blood")
           TRIAL_NATIVE="$work/build/ocpp-shadow" python -m pytest -sv tests/session/test_transaction_shadow.py
+          bash tests/deployment/transaction_shadow.sh "$work/build/ocpp-shadow" "$src/shadow/ocpp-blood-shadow.service"
 
   ansible:
     name: Ansible syntax and lint

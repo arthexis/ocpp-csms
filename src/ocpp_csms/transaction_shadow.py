@@ -78,7 +78,7 @@ class Trial:
                 if (self.root / "claimed").exists() or not self.root.is_dir() or self.failed.is_set():
                     return
                 time.sleep(.5)
-            if ticket.read_text(encoding="utf8") != self.station + "\n":
+            if shadow._identity(ticket)[-1] > 401 or ticket.read_text(encoding="utf8") != self.station + "\n":
                 return
             # Exclusive tombstone prevents re-arm after a crash or service restart.
             (self.root / "claimed").touch(mode=0o600, exist_ok=False)
@@ -101,6 +101,7 @@ class Trial:
                     self.auth = None
                 if item is not None and self.observe(*item):
                     self.check()
+                    self.armed.clear()
                     self.state("COMPARING")
                     self.deliver()
                     self.state("DISARMED_SENT")
@@ -113,11 +114,12 @@ class Trial:
                 except OSError:
                     LOG.warning("Transaction shadow stopped")
         finally:
-            self.finished.set()
-            self.auth = None
+            self.armed.clear()
+            self.auth = self.tx = None
             self.frames.clear()
             while not self.pending.empty():
                 self.pending.get_nowait()
+            self.finished.set()
 
     def append(self, request, response):
         line = json.dumps([len(self.frames) + 1, self.station, request, response],

@@ -64,3 +64,18 @@ zero and meter_checks == 1. The latter verifies the native stopped ledger
 and final register. MeterValues replies matched does not establish stored
 energy parity. Never include raw frames, station credentials or RFID in
 receipts. Reader outcomes have no route back to charger control.
+
+The arm file is one regular file, not a symlink. Commit it with an atomic
+rename only after the service and watcher have been verified, with no
+transaction in flight. The exact station comes from the classic process
+environment, not from unchecked file contents. To inspect a run, compare
+the PID in /run/ocpp-shadow-arm/status.json with systemctl show ocpp-csms
+-p MainPID. Read only aggregate counters from the matching reader journal
+invocation. A claimed marker plus a stale PID is an abort, not ARMED.
+The status file updates at transitions, not for every sample.
+
+Hosted CI exercises a real WebSocket connection both before and after
+arming, rejected credentials, an accepted start at 100 Wh, a 6135 Wh
+sample and a stop at 6140 Wh. The pinned native reader compares each
+response and the stopped register. The test does not claim that either
+system's stored energy projection equals the other.
