@@ -1,4 +1,7 @@
 ---
+- name: Check profile compatibility before package work or cutover
+  ansible.builtin.import_tasks: profile.yml
+
 # Capture the pre-install footprint before creating directories or nftables
 # integration. Missing policy alone does not distinguish legacy from fresh.
 # These five paths supply existence only. Count even dangling links as

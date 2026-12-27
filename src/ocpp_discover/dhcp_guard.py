@@ -10,9 +10,13 @@ import re
 import subprocess
 
 
-def validate(interface, start, end, interfaces, routes):
+def _check_interface(interface):
     if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}", interface) or interface in {"lo", "any"}:
         raise ValueError("invalid_dhcp_interface")
+
+
+def validate(interface, start, end, interfaces, routes):
+    _check_interface(interface)
     low, high = map(ipaddress.IPv4Address, (start, end))
     if not 1 <= int(high) - int(low) + 1 <= 32:
         raise ValueError("dhcp_pool_must_have_one_to_32_addresses")
@@ -27,10 +31,13 @@ def validate(interface, start, end, interfaces, routes):
             if entry.get("family") == "inet":
                 yield ipaddress.IPv4Interface(f"{entry['local']}/{entry['prefixlen']}"), entry
 
-    same = [addr for addr, entry in addresses(links[0])
-            if entry.get("scope") == "global" and not entry.get("dynamic")
-            and entry.get("valid_life_time") == 4294967295
-            and low in addr.network and high in addr.network]
+    # A static alias alongside a DHCP client does not make an uplink dedicated.
+    global_v4 = [(addr, entry) for addr, entry in addresses(links[0])
+                 if entry.get("scope") == "global"]
+    if any(entry.get("dynamic") or entry.get("valid_life_time") != 4294967295
+           for _, entry in global_v4):
+        raise ValueError("dhcp_pool_requires_one_static_interface_subnet")
+    same = [addr for addr, _ in global_v4 if low in addr.network and high in addr.network]
     if len(same) != 1:
         raise ValueError("dhcp_pool_requires_one_static_interface_subnet")
     bound = same[0].network
@@ -51,11 +58,12 @@ def main(argv=None):
     p.add_argument("end")
     args = p.parse_args(argv)
     try:
-        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}", args.interface):
-            raise ValueError("invalid_dhcp_interface")
-        if not Path("/sys/class/net", args.interface, "device").exists() or Path("/sys/class/net", args.interface, "wireless").exists():
+        _check_interface(args.interface)
+        link = Path("/sys/class/net", args.interface)
+        if not (link / "device").exists() or any((link / name).exists() for name in ("wireless", "phy80211")):
             raise ValueError("dhcp_requires_physical_wired_interface")
-        interfaces = json.loads(subprocess.check_output(["ip", "-j", "-4", "address", "show"], timeout=5))
+        # Keep link metadata (including bridge master) in the address dump.
+        interfaces = json.loads(subprocess.check_output(["ip", "-j", "address", "show"], timeout=5))
         routes = [
             route
             for family in ("-4", "-6")
