@@ -84,6 +84,9 @@ class ChargePointSession(SessionCommands, SessionHandlers, OcppChargePoint):
 
     async def _handle_call(self, msg: Call):
         self.inbound_call_active = True
+        observing = getattr(self.connection, "trial", None) is not None
+        if observing:
+            self.connection.action = msg.action
         if msg.action in {"Authorize", "StartTransaction"}:
             # A new charging attempt invalidates prior affirmative idle proof.
             self.connector_status_observed_at.clear()
@@ -103,5 +106,7 @@ class ChargePointSession(SessionCommands, SessionHandlers, OcppChargePoint):
             )
             return response
         finally:
+            if observing:
+                self.connection.action = None
             self.inbound_call_active = False
 

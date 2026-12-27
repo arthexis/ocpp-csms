@@ -22,3 +22,45 @@ Queue pressure, a missing reader or policy drift ends mirroring without
 changing the charger response. A publisher completion only confirms
 delivery to the pipe. Require a matching successful consumer summary.
 No control messages or callback path are accepted from the reader.
+
+## Optional one-transaction mode (separate from the timed window)
+
+A release with this observer needs one idle handoff before it can observe
+an existing connection. It is disabled by default. The classic service must
+have exactly one OCPP_TRANSACTION_SHADOW_STATION, no OCPP_SHADOW_STATION,
+and supplementary group ocpp-shadow-feed. Use a temporary drop-in only.
+Configure the reviewed, inactive Blood --live unit and protected policy
+credential from Blood b858304. Do not enable either unit at boot. Preserve
+the CPU 5%, memory high/max 16/32 MiB, swap 0, 8 tasks, idle I/O, private
+network, 15 minute runtime and Restart=no controls. The transaction observer
+is a separate thread in the classic process, outside those reader limits.
+
+Create /run/ocpp-shadow-arm (tmpfs, 0700, classic service owner) before
+starting the opted-in process. Install the example path unit transiently,
+verify both units and start only the path watcher. To arm after a connection
+exists, atomically rename a file containing the exact configured ID and
+one LF to arm in that directory. Check status.json against the current
+MainPID. ARMED has no idle timeout. The claimed marker prevents restart
+from rearming. Never reuse a trial directory. Stale PID means inactive.
+Remove claimed to abort and stop the path unit and reader. Clean the
+drop-in, credential, group access and trial directory during idle recovery.
+There is no automatic retry after disconnect mid-charge, failure or reboot.
+
+The producer inspects only completed replies after classic delivery. The
+latest accepted authorization for the same connection and tag can precede
+the accepted start by up to 120 seconds. Rejections do not consume the
+trial. A missing start, unrelated station, unscoped telemetry or heartbeat
+cannot establish a transaction. CAPTURING retains observed pairs only in
+memory until the matching stop, with at least one scoped meter report.
+The 32-item queue, 4096-byte lines, 4096 pairs and 2 MiB cap apply even
+to long transactions. An overlapping start, wrong lineage, lost connection,
+changed policy or exhausted bound aborts comparison without changing CSMS.
+
+COMPARING triggers the isolated reader only after stop. The bounded worker
+has 20 seconds to deliver the original protocol. DISARMED_FAILED is not a
+pass. DISARMED_SENT needs independent confirmation from the same invocation:
+successful exit, seen == matched == sum of counts, all mismatch counters
+zero and meter_checks == 1. The latter verifies the native stopped ledger
+and final register. MeterValues replies matched does not establish stored
+energy parity. Never include raw frames, station credentials or RFID in
+receipts. Reader outcomes have no route back to charger control.

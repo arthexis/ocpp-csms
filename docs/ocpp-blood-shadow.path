@@ -1,0 +1,8 @@
+[Unit]
+Description=Start isolated Blood reader for a completed opt-in transaction
+
+[Path]
+PathExists=/run/ocpp-shadow-arm/ready
+Unit=ocpp-blood-shadow.service
+TriggerLimitIntervalSec=15min
+TriggerLimitBurst=1
