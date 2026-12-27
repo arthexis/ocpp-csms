@@ -148,7 +148,7 @@ def test_boot_probes(tmp_path, fault):
 case "$1 $2 $3" in
   'is-enabled -- commission.service')
     if [ "$FAULT" = enabled ]; then echo enabled; exit 0; fi
-    echo disabled; [ "$FAULT" = rc ] && exit 4; exit 1 ;;
+    echo static; [ "$FAULT" = rc ] && exit 4; exit 0 ;;
   'is-active -- commission.service')
     if [ "$FAULT" = active ]; then echo active; exit 0; fi
     echo inactive; exit 3 ;;

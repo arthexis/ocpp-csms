@@ -50,8 +50,12 @@ boot recovery, charger reconnect, fresh OCPP traffic and Reports. Remove the
 override before upgrading. Never fabricate a marker or erase state to bypass
 the checks. Stop for review if the evidence is incomplete.
 
-The existing systemd unit becomes disabled and inactive and has no restart
-policy. Explicitly commission or validate one endpoint using:
+The current installer replaces the disabled one-shot with a static unit.
+Expect `systemctl is-enabled ocpp-discover.service` to print `static` and
+the idle unit to be inactive. It has no boot target, timer or restart policy.
+Deployment only selects the profile. Even `wired_auto` selects an endpoint
+within a manual attempt. Commissioning checks inherited state without replaying
+address journals. Missing live adaptation requires review. Explicitly commission or validate one endpoint using:
 
 ```sh
 sudo ocpp-discover commission
@@ -122,7 +126,7 @@ watermark, current transport tuple, live rules and hashes of the receipt
 and fragment, IP/alias journals, DHCP service state, Reports forwarding
 watermark and management health. **Do not proceed** if the rule has multiple
 owners, legacy duplicate live rules, an unresolved alias or an open
-transaction. Verify commissioning is inactive and disabled. Leave boot restore enabled. Require a genuinely new connection at the original endpoint
+transaction. Verify commissioning is inactive and static. Leave boot restore enabled. Require a genuinely new connection at the original endpoint
 within five minutes, five consecutive fresh session-linked Heartbeats,
 unchanged baseline networking and CSMS PID, and Reports/management
 continuity. A surviving old WebSocket is not acceptance. Do not force a

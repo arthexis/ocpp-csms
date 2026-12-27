@@ -117,3 +117,8 @@ in the lab.
    inbound OCPP session from the same origin. Recheck ordinary networking,
    Watchtower, connector state, and that production accounting has no simulator
    events. Restore the reviewed pre-test configuration and verify cleanup.
+
+Only an explicit commissioning attempt can create a temporary wired probe.
+An existing `ocpp_wired_probe` table blocks new probe creation. Review its
+ownership and any in-flight operation before recovery. A quiet attempt never
+deletes a previous probe.

@@ -19,15 +19,13 @@ def _deferred(reason: str) -> dict[str, object]:
 
 
 def commission(*, data_dir, runtime_dir, persistent_dir, interface, listen_port,
-               grace_seconds=10.0, arp_seconds=15.0, tcp_seconds=15.0,
+               arp_seconds=15.0, tcp_seconds=15.0,
                connect_timeout=30.0, boot_timeout=30.0,
                direct_pair=None, duplicate_pair=None, wired_scope=None, wired_auto=False):
     """Finish after one bounded attempt; never enter the resident recovery loop."""
     for duration in (arp_seconds, tcp_seconds, connect_timeout, boot_timeout):
         if not math.isfinite(duration) or not 1 <= duration <= 30:
             raise ValueError("invalid_commission_window")
-    if not math.isfinite(grace_seconds) or not 0 <= grace_seconds <= 30:
-        raise ValueError("invalid_commission_grace")
     if not 1 <= listen_port <= 65535:
         raise ValueError("invalid_listen_port")
     if not discover._INTERFACE.fullmatch(interface) or interface.startswith("-") or interface in {"lo", "any"}:
@@ -38,8 +36,8 @@ def commission(*, data_dir, runtime_dir, persistent_dir, interface, listen_port,
     if (wired_auto or wired_scope) and (direct_pair or duplicate_pair):
         raise ValueError("wired_contact_conflicts_with_direct_repair")
 
-    lifecycle.restore_addresses(
-        persistent_dir=persistent_dir, runtime_dir=runtime_dir, data_dir=data_dir,
+    lifecycle.check_on_demand(
+        persistent_dir=persistent_dir, runtime_dir=runtime_dir, require_live=True,
         interface=interface, direct_pair=direct_pair, duplicate_pair=duplicate_pair,
         listen_port=listen_port,
     )
@@ -67,9 +65,9 @@ def commission(*, data_dir, runtime_dir, persistent_dir, interface, listen_port,
     authorization = routed_http_runtime.authorize_routed_http(policy, interface)
     try:
         if direct_pair is not None:
-            return service._wait_then_discover(
-                data_dir=data_dir, runtime_dir=runtime_dir, persistent_dir=persistent_dir,
-                interface=interface, listen_port=listen_port, grace_seconds=grace_seconds,
+            return service.commission_direct(
+                data_dir=data_dir, persistent_dir=persistent_dir,
+                interface=interface, listen_port=listen_port,
                 arp_seconds=arp_seconds, tcp_seconds=tcp_seconds, connect_timeout=connect_timeout,
                 policy=authorization, direct_pair=direct_pair, duplicate_pair=duplicate_pair,
             )
@@ -95,7 +93,7 @@ def commission(*, data_dir, runtime_dir, persistent_dir, interface, listen_port,
         ) < 2:
             return _deferred("no_repeated_supported_syn_use_wired_or_direct_profile")
         result = first_contact._run_local_syn_discovery(
-            initial_evidence=observed, candidate=candidate, data_dir=data_dir,
+            candidate=candidate, data_dir=data_dir,
             tcp_seconds=tcp_seconds, connect_timeout=connect_timeout,
             routed_http_authorization=authorization,
         )
@@ -132,7 +130,7 @@ def main(argv=None) -> int:
         outcome = commission(
             data_dir=args.data_dir, runtime_dir=args.runtime_dir,
             persistent_dir=args.persistent_dir, interface=args.interface,
-            listen_port=args.listen_port, grace_seconds=args.grace_seconds,
+            listen_port=args.listen_port,
             arp_seconds=args.arp_seconds, tcp_seconds=args.tcp_seconds,
             connect_timeout=args.connect_timeout, boot_timeout=args.boot_timeout,
             direct_pair=tuple(args.direct_pair) if args.direct_pair else None,

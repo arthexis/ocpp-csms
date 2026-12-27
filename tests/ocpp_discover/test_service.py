@@ -18,7 +18,7 @@ def test_wired_deferral_does_not_retry(tmp_path, monkeypatch):
         attempts.append(kwargs)
         raise RuntimeError("wired_contact_no_attempt")
 
-    monkeypatch.setattr(service.wired_contact, "remove_probe", lambda: None)
+    monkeypatch.setattr(service.wired_contact, "remove_probe", lambda: pytest.fail("unowned probe deletion"))
     monkeypatch.setattr(service.wired_contact, "attempt", decline)
     result = service._run_wired_service(
         scope=None, policy=object(), data_dir=tmp_path, persistent_dir=tmp_path,

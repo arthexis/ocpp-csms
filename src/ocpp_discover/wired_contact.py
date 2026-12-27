@@ -152,6 +152,7 @@ def _apply_probe(candidate, seconds):
     if not redirect.listener_available(candidate.listen_port):
         raise RuntimeError("listener_unavailable")
     rules = f"""
+create table ip {_PROBE_TABLE}
 table ip {_PROBE_TABLE} {{
     set peers {{
         type ipv4_addr
@@ -323,7 +324,7 @@ def attempt(*, scope: Scope | None, interface: str, listen_port: int, data_dir,
         _apply_probe(candidate, math.ceil(tcp_seconds + 2 * connect_timeout + 5))
 
     result = first_contact._run_local_syn_discovery(
-        initial_evidence=observed, candidate=candidate, data_dir=data_dir,
+        candidate=candidate, data_dir=data_dir,
         tcp_seconds=tcp_seconds, connect_timeout=connect_timeout,
         apply_exact=apply_exact, remove_exact=remove_probe, expected_id=scope.charger_id,
         strict_wired=True,

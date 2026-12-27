@@ -3,6 +3,7 @@
 These tests do not create network namespaces or touch SQLite, nftables or nodes.
 An actual replay still requires separate disposable namespace/CSMS validation.
 """
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -18,17 +19,17 @@ def test_known_lab_destinations_cannot_promote(destination, tmp_path, monkeypatc
     writes = []
     monkeypatch.setattr(service.handoff, "_promote_persistent_adaptation",
                         lambda *args: writes.append(args))
-    monkeypatch.setattr(service.diagnosis, "wait_for_discovery_evidence",
-                        lambda interface, **kwargs: SimpleNamespace(capture="synthetic"))
-    monkeypatch.setattr(service.discover, "run_discovery",
+    monkeypatch.setattr(service.direct_alias, "prepare", lambda *a, **kw: nullcontext("10.0.0.1"))
+    monkeypatch.setattr(service.provisional, "remove", lambda: None)
+    monkeypatch.setattr(service.direct_first_contact, "attempt",
                         lambda **kwargs: SimpleNamespace(receipt=receipt, charger_id="EV-READY-G3",
                                                          to_json=lambda: {}))
     with pytest.raises(RuntimeError, match="synthetic_destination_cannot_be_persisted"):
-        service._wait_then_discover(data_dir=tmp_path / "disposable-csms",
-                                    runtime_dir=tmp_path / "runtime",
+        service.commission_direct(data_dir=tmp_path / "disposable-csms",
+                                    direct_pair=("10.0.0.2", "10.0.0.1"),
                                     persistent_dir=tmp_path / "field",
                                     interface="eth0", listen_port=9000,
-                                    grace_seconds=0, arp_seconds=0, tcp_seconds=0,
+                                    arp_seconds=0, tcp_seconds=0,
                                     connect_timeout=0)
     assert writes == []
     assert not (tmp_path / "field").exists()
@@ -38,13 +39,13 @@ def test_non_lab_destination_not_promoted_without_proven_result(tmp_path, monkey
     writes = []
     monkeypatch.setattr(service.handoff, "_promote_persistent_adaptation",
                         lambda *args: writes.append(args))
-    monkeypatch.setattr(service.diagnosis, "wait_for_discovery_evidence",
-                        lambda interface, **kwargs: SimpleNamespace(capture="no match"))
-    monkeypatch.setattr(service.discover, "run_discovery",
+    monkeypatch.setattr(service.direct_alias, "prepare", lambda *a, **kw: nullcontext("10.0.0.1"))
+    monkeypatch.setattr(service.provisional, "remove", lambda: None)
+    monkeypatch.setattr(service.direct_first_contact, "attempt",
                         lambda **kwargs: SimpleNamespace(receipt=None, charger_id=None))
     with pytest.raises(RuntimeError, match="discovery_did_not_produce_proven_adaptation"):
-        service._wait_then_discover(data_dir=tmp_path, runtime_dir=tmp_path,
+        service.commission_direct(data_dir=tmp_path, runtime_dir=tmp_path,
                                     persistent_dir=tmp_path / "field", interface="eth0",
-                                    listen_port=9000, grace_seconds=0, arp_seconds=0,
+                                    listen_port=9000, arp_seconds=0,
                                     tcp_seconds=0, connect_timeout=0)
     assert writes == []

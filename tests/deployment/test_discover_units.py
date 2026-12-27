@@ -58,7 +58,7 @@ def test_verify_live_units(tmp_path, monkeypatch, fault):
         if fault == "failed_show":
             raise subprocess.CalledProcessError(1, cmd)
         state = dict(LoadState="loaded", Type="oneshot", FragmentPath=str(tmp_path / cmd[-1]),
-                     NeedDaemonReload="no", UnitFileState="disabled" if cmd[-1] == commission.name else "enabled",
+                     NeedDaemonReload="no", UnitFileState="static" if cmd[-1] == commission.name else "enabled",
                      ActiveState="inactive", DropInPaths="")
         state.update({
             "stale": {"NeedDaemonReload": "yes"}, "enabled": {"UnitFileState": "enabled"},
