@@ -42,3 +42,11 @@ def test_quality_preview(tmp_path, monkeypatch, capsys):
     monkeypatch.setitem(env, "socket", SimpleNamespace(gethostname=lambda: "gway-002"))
     with pytest.raises(SystemExit):
         main(["--preview"])
+
+
+def test_busy_discover_blocks_writer_update(monkeypatch):
+    recipe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "quality-deploy"))
+    verify = recipe["manual_discover"]
+    monkeypatch.setitem(verify.__globals__, "output", lambda *_: "Type=simple\nActiveState=active")
+    with pytest.raises(SystemExit):
+        verify()

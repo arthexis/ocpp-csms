@@ -10,6 +10,31 @@
         tasks_from: preflight
         public: true
 
+    # Existing quality installations must preserve the network and Discover units.
+    - name: Update only the qualified quality writer
+      when: ocpp_quality_writer_only | default(false) | bool
+      block:
+        - name: Restrict the writer-only operation to the existing quality appliance
+          ansible.builtin.assert:
+            that:
+              - ansible_facts['hostname'] == 'gway-004'
+              - ansible_connection == 'local'
+              - not (ocpp_discover_dhcp_enabled | default(false) | bool)
+              - not (ocpp_csms_stage_only | default(false) | bool)
+              - not (ocpp_csms_private_diag_probe | default(true) | bool)
+
+        - name: Require an existing active CSMS service
+          ansible.builtin.command:
+            argv: [systemctl, is-active, ocpp-csms.service]
+          changed_when: false
+
+        - name: Apply the canonical writer role without host provisioning
+          ansible.builtin.include_role:
+            name: ocpp_csms
+
+        - name: Finish before network and diagnostics provisioning
+          ansible.builtin.meta: end_host
+
     - name: Detect configured Discover interface
       ansible.builtin.stat:
         path: "/sys/class/net/{{ ocpp_discover_interface | default('eth0') }}"

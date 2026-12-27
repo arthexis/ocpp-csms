@@ -59,6 +59,15 @@ def idle():
     require(output("systemctl", "show", "-p", "MainPID", "--value", service) == str(pid))
 
 
+def manual_discover():
+    state = set(output("systemctl", "show", "--all", "ocpp-discover.service",
+                       "-p", "Type", "-p", "ActiveState", "-p", "UnitFileState",
+                       "-p", "TriggeredBy").splitlines())
+    require({"Type=oneshot", "ActiveState=inactive", "TriggeredBy="} <= state)
+    require(state & {"UnitFileState=disabled", "UnitFileState=static"})
+    require(Path("/etc/ocpp-discover/lifecycle-mode").read_text().strip() == "on_demand")
+
+
 def main(args):
     require(args in ([], ["--preview"]))
     pin = declaration()
@@ -68,7 +77,9 @@ def main(args):
     require(Path(os.environ["HOME"]) == HOME)
     subprocess.run(["sudo", "-n", "true"], check=True, timeout=10)
     require(not os.path.lexists("/etc/ocpp-csms/exposure.toml"))
-    flags = {"ocpp_discover_wired_auto": False, "ocpp_discover_dhcp_enabled": False,
+    manual_discover()
+    flags = {"ocpp_quality_writer_only": True,
+             "ocpp_discover_wired_auto": False, "ocpp_discover_dhcp_enabled": False,
              "ocpp_discover_direct_pair": [], "ocpp_discover_wired_scope": [],
              "ocpp_discover_duplicate_recovery": []}
     idle()
@@ -76,8 +87,8 @@ def main(args):
                    cwd=ROOT, check=True)
     prefix = HOME / ".local/share/ocpp-csms"
     require((prefix / "current").resolve(strict=True) == prefix / "releases" / pin["revision"][:12])
-    for unit in ("ocpp-csms", "ocpp-discover"):
-        require(output("systemctl", "is-active", unit) == "active")
+    require(output("systemctl", "is-active", "ocpp-csms") == "active")
+    manual_discover()
 
 
 if __name__ == "__main__":
