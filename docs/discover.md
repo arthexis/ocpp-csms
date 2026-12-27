@@ -285,8 +285,19 @@ does not run a server, claim addresses, or change Discover routing.
 
 ### Optional DHCP on a dedicated charger cable
 
-Ansible leaves DHCP disabled by default. If the configured Discover
-interface is a dedicated, physically wired charger link with a static IPv4
+Dedicated DHCP is independent of commissioning. A normal install with
+explicit opt-in provisions `dnsmasq-base` and starts the dedicated DHCP
+unit. This supplies leases without starting Discover. A stage-only install
+skips DHCP provisioning and leaves the running unit alone. A normal install
+defaults to DHCP off, so repeat the opt-in on upgrades that need leases.
+Shared or routed profiles (`ocpp_discover_wired_auto` or a wired scope)
+and duplicate recovery exclude this service. The guard rejects a DHCP client
+interface even if it also carries a static IPv4 alias.
+Ansible rejects conflicting profiles before package work and checks live
+topology before CSMS handoff. These checks cannot identify every shared
+segment. Confirm cable isolation and DHCP ownership before opting in.
+
+If the configured Discover interface is a dedicated, physically wired charger link with a static IPv4
 address, set `ocpp_discover_dhcp_enabled: true` and explicitly choose
 `ocpp_discover_dhcp_start` and `ocpp_discover_dhcp_end` within that subnet.
 Reserve these addresses for the charger and do not use the service on a

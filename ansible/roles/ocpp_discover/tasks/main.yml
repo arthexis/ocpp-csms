@@ -5,46 +5,16 @@
     tasks_from: identity
     public: true
 
+- name: Check on-demand qualification for direct role calls
+  ansible.builtin.import_tasks: qualification.yml
+
 - name: Validate OCPP Discover host integration
   ansible.builtin.assert:
     that:
       - ansible_facts.os_family == 'Debian'
       - ocpp_discover_prefix == ocpp_csms_prefix
-      - ocpp_discover_interface | length > 0
-      - ocpp_discover_wired_scope is sequence and ocpp_discover_wired_scope is not string and ocpp_discover_wired_scope is not mapping
-      - ocpp_discover_wired_scope | length in [0, 3]
-      - >-
-        ocpp_discover_wired_scope | length == 0 or
-        (ocpp_discover_wired_scope[0] is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
-         and ocpp_discover_wired_scope[1] is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
-         and ocpp_discover_wired_scope[2] is match('^[A-Za-z0-9_.-]+$'))
-      - >-
-        (not (ocpp_discover_wired_auto | bool) and ocpp_discover_wired_scope | length == 0) or
-        (ocpp_discover_direct_pair | length == 0
-         and ocpp_discover_duplicate_recovery | length == 0
-         and not (ocpp_discover_dhcp_enabled | bool)
-         and (ocpp_csms_wired_interface | default('')) == ocpp_discover_interface
-         and (ocpp_csms_host | default('0.0.0.0')) == '0.0.0.0'
-         and ocpp_discover_port | int == (ocpp_csms_port | default(9000) | int))
-      - ocpp_discover_port | int >= 1
-      - ocpp_discover_port | int <= 65535
-      - ocpp_csms_service_data_dir is defined
-      - ocpp_discover_direct_pair is sequence and ocpp_discover_direct_pair is not string and ocpp_discover_direct_pair is not mapping
-      - ocpp_discover_direct_pair | length in [0, 2]
-      - ocpp_discover_direct_pair | length == 0 or ocpp_discover_direct_pair[0] is match('^[0-9]{1,3}(\.[0-9]{1,3}){3}$')
-      - ocpp_discover_direct_pair | length == 0 or ocpp_discover_direct_pair[1] is match('^(auto|[0-9]{1,3}(\.[0-9]{1,3}){3})$')
-      - ocpp_discover_duplicate_recovery is sequence and ocpp_discover_duplicate_recovery is not string and ocpp_discover_duplicate_recovery is not mapping
-      - ocpp_discover_duplicate_recovery | length in [0, 2]
-      - >-
-        ocpp_discover_duplicate_recovery | length == 0 or
-        (ocpp_discover_direct_pair | length == 2 and ocpp_discover_direct_pair[1] != 'auto'
-         and not (ocpp_discover_dhcp_enabled | bool))
-      - >-
-        (ocpp_discover_duplicate_recovery | select('match', '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$') | list | length)
-        == (ocpp_discover_duplicate_recovery | length)
     fail_msg: >-
-      OCPP Discover requires a Debian-family appliance with a valid charger-facing
-      interface and listener port.
+      OCPP Discover requires a Debian-family appliance and the CSMS prefix.
 
 - name: Assert Discover follows the selected CSMS service storage
   ansible.builtin.assert:
@@ -121,9 +91,6 @@
       - ocpp_discover_targets.stdout_lines | length == 2
       - ocpp_discover_targets.stdout_lines[0] == ocpp_discover_targets.stdout_lines[1]
     fail_msg: Stable OCPP Discover command does not resolve to the active current release.
-
-- name: Check on-demand qualification for direct role calls
-  ansible.builtin.import_tasks: qualification.yml
 
 - name: Record initial lifecycle before first-install integration
   when:
@@ -211,3 +178,4 @@
 
 - name: Converge optional Discover DHCP server
   ansible.builtin.include_tasks: dhcp.yml
+  when: not (ocpp_csms_stage_only | default(false) | bool)

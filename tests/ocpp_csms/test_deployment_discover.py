@@ -1,38 +1,26 @@
-"""Deployment selection contract: Discover is conditional on eth0, CSMS is not."""
-from pathlib import Path
+"""CSMS is unconditional. Live Discover provisioning follows the wired profile."""
+from tests.ansible_contract import action, conditions, one_task, read_yaml, role
+from tests.support import REPO_ROOT
 
-ROOT = Path(__file__).resolve().parents[2]
-PLAYBOOK = ROOT / "ansible/playbooks/install.yml"
-
-
-def _task(name):
-    # Match a complete playbook task block without requiring Ansible at test runtime.
-    source = PLAYBOOK.read_text()
-    marker = f"    - name: {name}\n"
-    assert source.count(marker) == 1
-    return source.split(marker, 1)[1].split("\n    - name:", 1)[0]
+PLAYBOOK = REPO_ROOT / "ansible/playbooks/install.yml"
+TASKS = read_yaml(PLAYBOOK)[0]["tasks"]
 
 
-def test_deploy_detects_eth0_without_charger_activity_probe():
-    detect = _task("Detect eth0 interface")
-    assert "ansible.builtin.stat:" in detect
-    assert "ocpp_discover_interface | default('eth0')" in detect
-    assert "register: ocpp_eth0" in detect
-    assert "when:" not in detect
+def test_deploy_detects_configured_interface_without_charger_activity_probe():
+    detect = one_task(TASKS, lambda t: t.get("register") == "ocpp_eth0")
+    assert action(detect, "stat")["path"] == "/sys/class/net/{{ ocpp_discover_interface | default('eth0') }}"
+    assert not conditions(detect)
 
 
 def test_csms_role_is_unconditional():
-    task = _task("Deploy OCPP CSMS")
-    assert "ansible.builtin.include_role:" in task
-    assert "name: ocpp_csms" in task
-    assert "when:" not in task
+    assert not conditions(one_task(TASKS, lambda t: role(t, "ocpp_csms")))
 
 
-def test_discover_role_requires_the_configured_interface():
-    task = _task("Deploy OCPP Discover when eth0 is available")
-    assert "ansible.builtin.include_role:" in task
-    assert "name: ocpp_discover" in task
-    assert "when: ocpp_eth0.stat.exists" in task
+def test_discover_role_requires_the_configured_interface_and_active_release():
+    assert conditions(one_task(TASKS, lambda t: role(t, "ocpp_discover"))) == [
+        "ocpp_eth0.stat.exists",
+        "not (ocpp_csms_stage_only | default(false) | bool)",
+    ]
 
 
 def test_discover_selection_does_not_require_connected_charger():

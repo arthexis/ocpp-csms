@@ -175,6 +175,41 @@ assert_on_demand() {
   assert_nft_unchanged
 }
 
+# Exercise the actual profile assertions only. No DHCP or commissioning unit
+# should exist after valid or rejected profiles on this disposable runner.
+cat >"$tmp/profile.yml" <<'YAML'
+---
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_role:
+        name: ocpp_discover
+        tasks_from: profile
+YAML
+profile_check() {
+  ansible-playbook "$tmp/profile.yml" -i localhost, -c local \
+    -e ocpp_discover_interface=ocppci0 -e ocpp_csms_wired_interface=ocppci0 "$@"
+}
+reject_profile() {
+  if profile_check "$@" >"$tmp/profile.log" 2>&1; then
+    fail "unsafe Discover profile passed"
+  fi
+  grep -F 'Invalid Discover profile' "$tmp/profile.log" || { cat "$tmp/profile.log"; fail "unexpected rejection"; }
+}
+pool=(-e ocpp_discover_dhcp_enabled=true -e ocpp_discover_dhcp_start=10.253.57.20 -e ocpp_discover_dhcp_end=10.253.57.20)
+scope='{"ocpp_discover_wired_scope":["10.253.57.20","10.253.57.1","CI-DC01"]}'
+profile_check -e ocpp_discover_wired_auto=true -e ocpp_discover_dhcp_enabled=false
+profile_check -e "$scope"
+profile_check "${pool[@]}" -e '{"ocpp_discover_direct_pair":["10.253.57.20","auto"]}'
+reject_profile "${pool[@]}" -e ocpp_discover_wired_auto=true
+reject_profile "${pool[@]}" -e "$scope"
+reject_profile -e ocpp_discover_dhcp_enabled=true
+reject_profile -e ocpp_discover_dhcp_enabled=typo
+reject_profile -e ocpp_discover_wired_auto=typo
+reject_profile "${pool[@]}" -e '{"ocpp_discover_direct_pair":["10.253.57.20","10.253.57.1"],"ocpp_discover_duplicate_recovery":["10.253.57.20/24","10.253.57.31/24"]}'
+[[ ! -e /etc/systemd/system/ocpp-discover.service && ! -e /etc/systemd/system/ocpp-discover-dhcp.service ]] || fail "profile validation installed units"
+assert_nft_unchanged
+
 # Fresh install defaults to static one-shot commissioning and finite restore.
 ansible-playbook tests/deployment/fixtures/ci-discover-isolated.yml -i localhost, -c local -e ocpp_stage_a_ci_fixture=true
 csms_pid="$(sudo systemctl show ocpp-csms.service -p MainPID --value)"

@@ -1,7 +1,9 @@
+import json
 from copy import deepcopy
 
 import pytest
 
+from ocpp_discover import dhcp_guard
 from ocpp_discover.dhcp_guard import validate
 
 
@@ -46,3 +48,39 @@ def test_refuses_dhcp_acquired_address_bridge_member_and_overlap():
     other["addr_info"][0]["local"] = "192.168.129.100"
     with pytest.raises(ValueError, match="subnet_overlaps"):
         validate("eth0", "192.168.129.20", "192.168.129.22", [LINK, other], [])
+
+
+def test_static_alias_does_not_authorize_a_dhcp_client_link():
+    link = deepcopy(LINK)
+    link["addr_info"].append(dict(link["addr_info"][0], local="10.0.0.8", dynamic=True))
+    with pytest.raises(ValueError, match="static_interface_subnet"):
+        validate("eth0", "192.168.129.20", "192.168.129.22", [link], [])
+
+
+@pytest.mark.parametrize("wireless", [None, "phy80211", "wireless"])
+def test_guard_cli_only_reads_link_and_routes(tmp_path, monkeypatch, wireless):
+    link = tmp_path / "eth0"
+    (link / "device").mkdir(parents=True)
+    if wireless:
+        (link / wireless).touch()
+    monkeypatch.setattr(dhcp_guard, "Path", lambda root, name: tmp_path / name)
+    calls = []
+
+    def read(argv, timeout):
+        calls.append(argv)
+        assert timeout == 5
+        return json.dumps([LINK] if "address" in argv else [])
+
+    monkeypatch.setattr(dhcp_guard.subprocess, "check_output", read)
+    args = ["eth0", "192.168.129.20", "192.168.129.22"]
+    if wireless:
+        with pytest.raises(SystemExit) as error:
+            dhcp_guard.main(args)
+        assert error.value.code == 1
+        assert not calls
+    else:
+        assert dhcp_guard.main(args) == 0
+        assert calls == [["ip", "-j", "address", "show"]] + [
+            ["ip", "-j", family, "route", "show", "table", "all", "dev", "eth0"]
+            for family in ("-4", "-6")
+        ]
