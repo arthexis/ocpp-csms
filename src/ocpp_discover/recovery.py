@@ -21,7 +21,8 @@ def _stamp(path):
 def _observe(state, runtime, rules):
     receipt = handoff.discovered_path(state)
     paths = [receipt, direct_alias.claim_path(state), duplicate_recovery.journal(state),
-             rules, runtime / "address.json"]
+             rules, runtime / "address.json", handoff.redirect_path(runtime),
+             handoff.receipt_path(runtime)]
     return tuple(_stamp(path) for path in paths)
 
 
@@ -50,8 +51,8 @@ def inspect_recovery(*, persistent_dir, runtime_dir, receipt_expected, live_tabl
     state, runtime = Path(persistent_dir), Path(runtime_dir)
     rules = persistence.DEFAULT_RULESET_PATH
     before = _observe(state,runtime,rules)
-    receipt, alias, duplicate, config, legacy = before
-    if alias or duplicate or legacy:
+    receipt, alias, duplicate, config, *transitions = before
+    if alias or duplicate or any(transitions):
         raise ValueError("discover_additional_ownership_state")
     if receipt:
         if receipt_expected is False:
@@ -78,8 +79,8 @@ def verify_unconfigured_copy(root):
     runtime = root/"run/ocpp-discover"
     rules = root/"etc/ocpp-discover/nftables.conf"
     before = _observe(state,runtime,rules)
-    receipt, alias, duplicate, config, legacy = before
-    if (receipt or alias or duplicate or legacy or not _empty_rules(rules,config)
+    receipt, alias, duplicate, config, *transitions = before
+    if (receipt or alias or duplicate or any(transitions) or not _empty_rules(rules,config)
             or before != _observe(state,runtime,rules)):
         raise ValueError("unexpected_discover_adaptation")
     return True

@@ -19,6 +19,7 @@ def test_empty_is_not_history(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize("file",[
+    "run/ocpp-discover/redirect.json","run/ocpp-discover/handoff-endpoint.json",
     "var/lib/ocpp-discover/direct-target.json","var/lib/ocpp-discover/duplicate-ip-recovery.json",
     "var/lib/ocpp-discover/discovered.json","run/ocpp-discover/address.json","etc/ocpp-discover/nftables.conf"])
 def test_contradiction(tmp_path,monkeypatch,file):
