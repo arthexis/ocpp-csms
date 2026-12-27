@@ -69,7 +69,12 @@ def manual_discover():
 
 
 def main(args):
-    require(args in ([], ["--preview"]))
+    require(args in ([], ["--preview"], ["--verify-idle"]))
+    if args == ["--verify-idle"]:
+        require(socket.gethostname() == "gway-004" and os.geteuid() != 0)
+        manual_discover()
+        idle()
+        return
     pin = declaration()
     if args:
         print(json.dumps(pin, sort_keys=True))

@@ -143,6 +143,14 @@
     - ocpp_csms_activation_required | bool
     - ocpp_csms_unit_publish_required | bool
 
+- name: Recheck quality writer transactions before entering the handoff block
+  ansible.builtin.command:
+    argv: ["{{ ocpp_csms_controller_source_dir }}/quality-deploy", --verify-idle]
+  changed_when: false
+  when:
+    - ocpp_quality_writer_only | default(false) | bool
+    - ocpp_csms_activation_required | bool
+
 - name: Activate and verify OCPP CSMS handoff
   when: ocpp_csms_activation_required | bool
   block:
