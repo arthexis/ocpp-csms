@@ -14,7 +14,7 @@ from typing import Any
 import websockets
 from websockets.server import WebSocketServerProtocol
 
-from ocpp_csms import shadow, wired_listener
+from ocpp_csms import shadow, transaction_shadow, wired_listener
 from ocpp_csms.connector_query import physical_connector_ids
 from ocpp_csms.evidence.store import DATABASE_FILENAME
 from ocpp_csms.control import ControlServer, control_socket_path
@@ -62,11 +62,16 @@ class RecordedWebSocket:
         self.websocket = websocket
         self.last_frame: Any = None
         self.window = None
+        self.trial = None
+        self.action = None
 
     async def send(self, reply: Any) -> None:
         await self.websocket.send(reply)
         if self.window is not None:
             self.window.pair(self.last_frame, reply)
+        if self.trial is not None and self.action in transaction_shadow.ACTIONS:
+            trial, session_id = self.trial
+            trial.offer(session_id, self.last_frame, reply)
 
     async def recv(self) -> Any:
         self.last_frame = await self.websocket.recv()
@@ -85,6 +90,12 @@ class CSMSServer:
     _active_sessions: dict[str, ChargePointSession] = field(default_factory=dict, init=False, repr=False)
     _tls_listener: TLSListener | None = field(default=None, init=False, repr=False)
     _resetting_charge_points: set[str] = field(default_factory=set, init=False, repr=False)
+
+    _trial: transaction_shadow.Trial | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        if os.getenv("OCPP_TRANSACTION_SHADOW_STATION"):
+            object.__setattr__(self, "_trial", transaction_shadow.configured(self.transactions.data_dir))
 
     async def reset_cp_data(self, cp: str) -> dict:
         if cp in self._resetting_charge_points:
@@ -349,8 +360,12 @@ class CSMSServer:
             connected = True
             if os.getenv("OCPP_SHADOW_STATION") == charge_point_id:
                 connection.window = shadow.start(charge_point_id, self.transactions.data_dir)
+            elif self._trial is not None and self._trial.station == charge_point_id:
+                connection.trial = (self._trial, session_id)
             await session.start()
         finally:
+            if connection.trial is not None:
+                connection.trial[0].offer(session_id)
             if connection.window is not None:
                 connection.window.close()
             if self._active_sessions.get(charge_point_id) is session:
