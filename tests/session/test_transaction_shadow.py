@@ -109,13 +109,25 @@ def test_failed_delivery(tmp_path, monkeypatch, failure):
 
 @pytest.mark.parametrize("existing", [True, False])
 def test_connected_station(tmp_path, monkeypatch, existing):
+    exercise_station(tmp_path, monkeypatch, existing, False)
+
+
+def test_direct_start(tmp_path, monkeypatch):
+    exercise_station(tmp_path, monkeypatch, True, True)
+
+
+def exercise_station(tmp_path, monkeypatch, existing, absent):
+    monkeypatch.delenv("OCPP_TRANSACTION_SHADOW_POLICY", raising=False)
+    if absent:
+        monkeypatch.setenv("OCPP_TRANSACTION_SHADOW_POLICY", "absent-v1")
     monkeypatch.setenv("OCPP_TRANSACTION_SHADOW_STATION", "LAB")
     monkeypatch.delenv("OCPP_SHADOW_STATION", raising=False)
     live = os.getenv("TRIAL_LIVE") == "1"
     root = Path("/run/ocpp-shadow-arm") if live else tmp_path
     monkeypatch.setattr(arm, "ROOT", root)
     policy = tmp_path / "rfid.csv"
-    policy.write_text("TEST,Example,true\nDENY,Other,false\n")
+    if not absent:
+        policy.write_text("TEST,Example,true\nDENY,Other,false\n")
     server = CSMSServer("127.0.0.1", 0, TransactionArchive(tmp_path), EventStore(tmp_path))
     trial = server._trial
     if not live:
@@ -145,11 +157,12 @@ def test_connected_station(tmp_path, monkeypatch, existing):
                 async with websockets.connect(url+"OTHER", subprotocols=["ocpp1.6"]) as other:
                     await exchange(other, "other", "Authorize", {"idTag": "TEST"})
                 assert not trial.frames and trial.auth is None
-                rejected = await exchange(ws, "bad", "Authorize", {"idTag": "DENY"})
-                assert rejected["idTagInfo"]["status"] == "Blocked"
-                denied = await exchange(ws, "no", "StartTransaction", dict(START, idTag="DENY"))
-                assert denied["transactionId"] == 0
-                assert await exchange(ws, "auth", "Authorize", {"idTag": "TEST"}) == ACCEPT
+                if not absent:
+                    rejected = await exchange(ws, "bad", "Authorize", {"idTag": "DENY"})
+                    assert rejected["idTagInfo"]["status"] == "Blocked"
+                    denied = await exchange(ws, "no", "StartTransaction", dict(START, idTag="DENY"))
+                    assert denied["transactionId"] == 0
+                    assert await exchange(ws, "auth", "Authorize", {"idTag": "TEST"}) == ACCEPT
                 accepted = await exchange(ws, "start", "StartTransaction", START)
                 tx = accepted["transactionId"]
                 assert tx > 0
@@ -162,16 +175,22 @@ def test_connected_station(tmp_path, monkeypatch, existing):
     assert "DISARMED_SENT" in (root / "status.json").read_text()
     assert not (root / "ready").exists()
     assert not trial.frames
+    assert policy.exists() != absent
+    assert trial.types == dict(zip(arm.ACTIONS, [int(not absent), 1, 1, 1]))
     if live:
         return
     data = os.read(r, 8192)
     os.close(r)
-    assert data.endswith(b"END 4\n")
+    if absent:
+        assert data.startswith(b"RFID ABSENT-V1\n")
+        assert data.endswith(b"END 3\n")
+    else:
+        assert data.endswith(b"END 4\n")
     rows = [json.loads(line) for line in data.splitlines()[1:-1]]
-    assert [row[1] for row in rows] == ["LAB"] * 4
-    assert [row[2][2] for row in rows] == list(arm.ACTIONS)
-    assert rows[1][3][2]["transactionId"] == rows[2][2][3]["transactionId"] == rows[3][2][3]["transactionId"]
-    if os.environ.get("TRIAL_NATIVE"):
+    assert [row[1] for row in rows] == ["LAB"] * (3 if absent else 4)
+    assert [row[2][2] for row in rows] == list(arm.ACTIONS[int(absent):])
+    assert rows[-3][3][2]["transactionId"] == rows[-2][2][3]["transactionId"] == rows[-1][2][3]["transactionId"]
+    if not absent and os.environ.get("TRIAL_NATIVE"):
         import subprocess
         result = subprocess.run([os.environ["TRIAL_NATIVE"], "--paired", str(policy)],
                                 input=data, capture_output=True, timeout=15, check=True)
@@ -180,3 +199,83 @@ def test_connected_station(tmp_path, monkeypatch, existing):
         assert not (summary["different"] or summary["unsupported"] or summary["unmapped"])
         assert summary["meter_checks"] == 1
         print("native", existing, summary)
+
+
+@pytest.mark.parametrize("case", ["empty", "invalid", "dangling", "missing-parent", "unsafe", "csv"])
+def test_no_policy_fallback(tmp_path, case):
+    parent = tmp_path / "data"
+    if case != "missing-parent":
+        parent.mkdir(mode=0o700)
+    leaf = parent / "rfid.csv"
+    if case == "empty":
+        leaf.touch()
+    elif case == "invalid":
+        leaf.write_bytes(b"\xff")
+    elif case == "dangling":
+        leaf.symlink_to("missing")
+    elif case == "unsafe":
+        parent.chmod(0o777)
+    (tmp_path / "arm").write_text("LAB\n")
+    trial = arm.Trial("LAB", parent, tmp_path, "csv" if case == "csv" else "absent-v1")
+    worker = threading.Thread(target=trial.run, daemon=True)
+    worker.start()
+    assert trial.finished.wait(3)
+    assert "DISARMED_FAILED" in (tmp_path / "status.json").read_text()
+    assert not trial.armed.is_set()
+
+
+@pytest.mark.parametrize("case", ["transient", "replace", "watch-loss", "loader", "overflow"])
+def test_absence_drift(tmp_path, case, monkeypatch):
+    from ocpp_csms import absent_policy as ap
+
+    parent = tmp_path / "data"
+    parent.mkdir(mode=0o700)
+    guard = ap.AbsenceGuard(parent / "rfid.csv")
+    try:
+        (parent / "unrelated").touch()
+        guard.check()
+        if case == "transient":
+            guard.policy.touch()
+            guard.policy.unlink()
+        elif case == "replace":
+            parent.rename(tmp_path / "old")
+            parent.mkdir(mode=0o700)
+        elif case == "watch-loss":
+            parent.rename(tmp_path / "old")
+            (tmp_path / "old").rename(parent)
+        elif case == "loader":
+            monkeypatch.setattr(ap, "load_rfid_authorization",
+                                lambda _: type("Policy", (), {"valid": True, "allow_all": False}))
+        else:
+            monkeypatch.setattr(ap.os, "read", lambda *_: ap._EVENT.pack(-1, 0x4000, 0, 0))
+        with pytest.raises(ValueError):
+            guard.check()
+    finally:
+        guard.close()
+
+
+def test_drift_before_end(tmp_path, monkeypatch):
+    trial = arm.Trial("LAB", tmp_path, tmp_path, "absent-v1")
+    (tmp_path / "arm").write_text("LAB\n")
+    r, w = os.pipe()
+    monkeypatch.setattr(arm.shadow, "_open", lambda: w)
+    write = os.write
+
+    def drift(fd, data):
+        n = write(fd, data)
+        if fd == w and b"StopTransaction" in data:
+            trial.policy.touch()
+            trial.policy.unlink()
+        return n
+
+    monkeypatch.setattr(arm.os, "write", drift)
+    threading.Thread(target=trial.run, daemon=True).start()
+    assert trial.armed.wait(3)
+    for action, body, reply in [("StartTransaction", START, dict(ACCEPT, transactionId=1)),
+                                ("MeterValues", METER, {}), ("StopTransaction", STOP, {})]:
+        trial.offer("s", json.dumps([2, "a", action, body]), json.dumps([3, "a", reply]))
+    assert trial.finished.wait(4)
+    assert "DISARMED_FAILED" in (tmp_path / "status.json").read_text()
+    data = os.read(r, 8192)
+    os.close(r)
+    assert b"StopTransaction" in data and b"END " not in data
