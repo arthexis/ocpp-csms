@@ -91,11 +91,11 @@ arm ticket and idle checks. The data directory must belong to the CSMS
 user, without group or other write access. Do not relax permissions or
 change the live directory to meet this prerequisite.
 
-Pair only with Blood 77c67533cdcda7d3c3924a49f8a2074f2bcfbaea or a reviewed
+Pair only with Blood b3e89333cc7a36dfaa2301647745278968a27873 or a reviewed
 compatible build, with a separately reviewed unit using --live-absent-v1,
 no LoadCredential or credentials directory and all original isolation and
 limits. The first line is exactly `RFID ABSENT-V1` plus LF. There is no
-fallback. See the [reader contract](https://github.com/arthexis/ocpp-blood/blob/77c67533cdcda7d3c3924a49f8a2074f2bcfbaea/shadow/x86-64.md).
+fallback. See the [reader contract](https://github.com/arthexis/ocpp-blood/blob/b3e89333cc7a36dfaa2301647745278968a27873/shadow/x86-64.md).
 
 The worker pins and watches the directory before checking absence. It
 requires a missing leaf and a valid allow-all classic loader result at

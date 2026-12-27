@@ -4,8 +4,8 @@ Run `sudo ocpp-discover commission` for one scoped attempt. Missing evidence
 defers the attempt. Qualify legacy hosts before upgrading as described in
 [Discover migration](discover.md#on-demand-lifecycle).
 
-Enable wired discovery on a satellite with ordinary Ethernet DHCP or static
-addressing. The automatic profile observes incoming traffic to assigned IPv4
+Configure the manual wired profile on a satellite with ordinary Ethernet DHCP or static
+addressing. Within a manual attempt, `wired_auto` observes incoming traffic to assigned IPv4
 addresses on the configured wired interface. It learns the peer, destination,
 port and OCPP identity from traffic and the active CSMS schema.
 
@@ -63,6 +63,10 @@ TCP connections. Existing conntrack mappings expire with their connections. Prio
 must agree with the configured scope. An explicit commissioning attempt checks reconnects for
 that same endpoint without automatic retargeting.
 
+Only an explicit commissioning attempt can create a temporary wired probe.
+An existing `ocpp_wired_probe` table blocks new probe creation. Review its
+ownership before recovery. A quiet attempt leaves prior probes alone.
+
 ## Disposable lab
 
 Use a Linux host with user, mount and network namespaces, overlayfs,
@@ -80,8 +84,8 @@ the simulator namespace. The child command is
 The client uses the package's BootNotification and OCPP call methods to verify
 accepted boot and connector status. The lab repeats with the corresponding
 endpoint for each topology and checks the exact sessions in the disposable
-active schema. It reconstructs the live redirect both from the saved boot
-fragment and through a finite Discover invocation. No Reports process runs
+active schema. Only the saved boot fragment restores the redirect. A manual
+attempt with a missing rule must fail without repairing it. No Reports process runs
 in the lab.
 
 ## Future physical acceptance on 001 → router → 004
@@ -95,12 +99,13 @@ in the lab.
    001 source IP. Record the wired interface, local address and port, next-hop
    MAC, and originating source IP separately. Verify the return route above
    and preserve the existing default routes and Wi-Fi profiles.
-3. Verify the running 004 CSMS and Discover both point at the same disposable
+3. Verify the running 004 CSMS and installed commissioning unit both point at the same disposable
    active schema using Discover's storage contract. Record the database event
    watermark and start with an empty Discover state. Verify wired WS/native
    WSS reachability as configured, secondary-uplink rejection and management
    access. Use a separate non-production endpoint for these checks.
-4. Configure the OCPP simulator on 001 to use 004's direct WS listener first.
+4. Start `sudo ocpp-discover commission` on 004 for each test window.
+   Configure the OCPP simulator on 001 to use 004's direct WS listener first.
    For example, run
    `ocpp-simulator run --cp "$LAB_CP" --url "ws://$SAT_IP:9000/ocpp/$LAB_CP" --remote --connectors 1`
    on 001 with the reserved identity and 004's wired address. Observe

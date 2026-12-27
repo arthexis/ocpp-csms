@@ -28,6 +28,8 @@ def loaded(path, enabled):
         "NeedDaemonReload": "no", "UnitFileState": enabled, "ActiveState": "inactive",
         "DropInPaths": "",
     }
+    if enabled == "static":
+        expected["TriggeredBy"] = ""
     output = subprocess.check_output([
         "systemctl", "show", "--all", "--property=" + ",".join(expected), "--", path.name,
     ], text=True)
@@ -41,7 +43,7 @@ def inspect(commission, restore, first_hash, second_hash):
     second = matches(restore, second_hash)
     if not first or not second:
         return "provision"
-    if not loaded(commission, "disabled") or not loaded(restore, "enabled"):
+    if not loaded(commission, "static") or not loaded(restore, "enabled"):
         return "provision"
     subprocess.run(["systemd-analyze", "verify", str(commission), str(restore)],
                    check=True, stdout=subprocess.DEVNULL)

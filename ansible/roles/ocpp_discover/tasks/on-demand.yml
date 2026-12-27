@@ -1,6 +1,6 @@
 ---
 # Query on-disk enablement and live state separately in one module call.
-- name: Verify commissioning stays disabled and inactive and boot recovery is enabled
+- name: Verify commissioning stays static and inactive and boot recovery is enabled
   ansible.builtin.command:
     argv:
       - /usr/bin/python3
@@ -13,7 +13,7 @@
 
         commissioning = sys.argv[1]
         for unit, probe, expected, rc in (
-            (commissioning, "is-enabled", "disabled", 1),
+            (commissioning, "is-enabled", "static", 0),
             (commissioning, "is-active", "inactive", 3),
             ("ocpp-discover-restore.service", "is-enabled", "enabled", 0),
         ):

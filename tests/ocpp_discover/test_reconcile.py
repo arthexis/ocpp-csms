@@ -1,83 +1,36 @@
+"""Revalidation cannot replace or repair a stored endpoint."""
 from types import SimpleNamespace
 
 import pytest
 
-from ocpp_discover import handoff, persistence, reconcile
-from ocpp_discover.redirect import RedirectReceipt, WebSocketRequest
+from ocpp_discover import diagnosis, handoff, reconcile, wired_contact
+from tests.ocpp_discover.helpers import make_receipt
 
 
-def receipt(port):
-    return RedirectReceipt(
-        interface="enp7s0",
-        listen_port=9100,
-        source_ip="172.16.5.40",
-        destination_ips=["172.16.5.1"],
-        requests=[WebSocketRequest("172.16.5.1", f"172.16.5.1:{port}", "/ocpp/CP7")],
-        captured_at="test",
-        destination_port=port,
-    )
+def test_identity_requires_a_charger():
+    receipt = SimpleNamespace(requests=[SimpleNamespace(path="/")])
+    with pytest.raises(RuntimeError, match="discovered_receipt_missing_charger_identity"):
+        reconcile.charger_ids(receipt)
 
 
-def test_reconcile_proves_candidate_before_durable_commit(tmp_path, monkeypatch):
-    old = receipt(8080)
-    candidate = receipt(9999)
-    state = tmp_path / "state"
-    ruleset = tmp_path / "nftables.conf"
-    handoff.persist_discovered(state, old)
-    ruleset.write_text(persistence.render_persistent_ruleset(old))
-    calls = []
-    monkeypatch.setattr(reconcile, "connection_markers", lambda data_dir, chargers: {"CP7": 4})
-    monkeypatch.setattr(handoff, "_ocpp_markers", lambda data_dir, chargers: {"CP7": 8})
-    monkeypatch.setattr(reconcile, "_replace_live", lambda value: calls.append(("live", value.destination_port)))
-    monkeypatch.setattr(reconcile, "wait_for_reconnect", lambda data_dir, markers, timeout: calls.append(("connection", markers)) or ())
-    monkeypatch.setattr(handoff, "wait_for_fresh_ocpp", lambda data_dir, markers, timeout: calls.append(("ocpp", markers)) or ())
-    monkeypatch.setattr(persistence, "check_nftables_text", lambda text: calls.append(("check", candidate.destination_port)))
+@pytest.mark.parametrize("configured, live", [(True, False), (False, True), (False, False)])
+def test_drift_blocks_wired_capture_and_repair(tmp_path, monkeypatch, configured, live):
+    receipt = make_receipt()
+    handoff.persist_discovered(tmp_path, receipt)
+    path = handoff.discovered_path(tmp_path)
+    original = path.read_bytes()
 
-    result = reconcile.reconcile(data_dir=tmp_path / "data", persistent_dir=state, expected=old, candidate=candidate, ruleset_path=ruleset)
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected capture or network mutation")
 
-    assert result == candidate
-    assert handoff.load_discovered(state) == candidate
-    assert ruleset.read_text() == persistence.render_persistent_ruleset(candidate)
-    assert calls[:3] == [("live", 9999), ("connection", {"CP7": 4}), ("ocpp", {"CP7": 8})]
-
-
-def test_reconnect_failure_restores_old_live_adaptation_and_keeps_durable_state(tmp_path, monkeypatch):
-    old = receipt(8080)
-    candidate = receipt(9999)
-    state = tmp_path / "state"
-    ruleset = tmp_path / "nftables.conf"
-    handoff.persist_discovered(state, old)
-    ruleset.write_text(persistence.render_persistent_ruleset(old))
-    live = []
-    monkeypatch.setattr(reconcile, "connection_markers", lambda data_dir, chargers: {"CP7": 0})
-    monkeypatch.setattr(handoff, "_ocpp_markers", lambda data_dir, chargers: {"CP7": 0})
-    monkeypatch.setattr(reconcile, "_replace_live", lambda value: live.append(value.destination_port))
-    monkeypatch.setattr(reconcile, "wait_for_reconnect", lambda data_dir, markers, timeout: ("CP7",))
-
-    with pytest.raises(RuntimeError, match="reconciliation_reconnect_timeout"):
-        reconcile.reconcile(data_dir=tmp_path / "data", persistent_dir=state, expected=old, candidate=candidate, ruleset_path=ruleset)
-
-    assert live == [9999, 8080]
-    assert handoff.load_discovered(state) == old
-    assert ruleset.read_text() == persistence.render_persistent_ruleset(old)
-
-
-def test_ocpp_failure_also_rolls_back_live_candidate(tmp_path, monkeypatch):
-    old = receipt(8080)
-    candidate = receipt(9999)
-    state = tmp_path / "state"
-    ruleset = tmp_path / "nftables.conf"
-    handoff.persist_discovered(state, old)
-    ruleset.write_text(persistence.render_persistent_ruleset(old))
-    live = []
-    monkeypatch.setattr(reconcile, "connection_markers", lambda data_dir, chargers: {"CP7": 0})
-    monkeypatch.setattr(handoff, "_ocpp_markers", lambda data_dir, chargers: {"CP7": 0})
-    monkeypatch.setattr(reconcile, "_replace_live", lambda value: live.append(value.destination_port))
-    monkeypatch.setattr(reconcile, "wait_for_reconnect", lambda data_dir, markers, timeout: ())
-    monkeypatch.setattr(handoff, "wait_for_fresh_ocpp", lambda data_dir, markers, timeout: ("CP7",))
-
-    with pytest.raises(RuntimeError, match="reconciliation_ocpp_timeout"):
-        reconcile.reconcile(data_dir=tmp_path / "data", persistent_dir=state, expected=old, candidate=candidate, ruleset_path=ruleset)
-
-    assert live == [9999, 8080]
-    assert handoff.load_discovered(state) == old
+    monkeypatch.setattr(wired_contact, "guard", lambda *a, **kw: 1)
+    monkeypatch.setattr(diagnosis, "inspect_configuration",
+                        lambda r: diagnosis.Configuration(configured, live))
+    monkeypatch.setattr(wired_contact.redirect, "_run_nft", forbidden)
+    monkeypatch.setattr(wired_contact, "capture", forbidden)
+    with pytest.raises(RuntimeError, match="wired_contact_persistent_mismatch"):
+        wired_contact.observe_persistent(
+            scope=wired_contact.receipt_scope(receipt), receipt=receipt,
+            data_dir=tmp_path, tcp_seconds=1, connect_timeout=1,
+        )
+    assert path.read_bytes() == original

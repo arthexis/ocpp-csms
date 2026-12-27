@@ -10,27 +10,18 @@ _MIN_REQUESTS = 2
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m field.discover", description="Discover and bootstrap a charger-facing Ethernet endpoint.")
+    parser = argparse.ArgumentParser(prog="ocpp-discover", description="Observe a charger-facing Ethernet endpoint.")
     subparsers = parser.add_subparsers(dest="command")
-    run_parser = subparsers.add_parser("run", help="Run transactional discovery and preserve successful network state")
+    run_parser = subparsers.add_parser("run", help="Passively inspect an existing endpoint. Use commission for adaptation.")
     run_parser.add_argument("--data-dir", required=True)
     run_parser.add_argument("--state-dir", required=True)
     run_parser.add_argument("--interface", default=_DEFAULT_INTERFACE)
     run_parser.add_argument("--listen-port", type=int, default=9000)
     run_parser.add_argument("--grace-seconds", type=float, default=10.0)
-    run_parser.add_argument("--arp-seconds", type=float, default=_DEFAULT_SECONDS)
     run_parser.add_argument("--tcp-seconds", type=float, default=_DEFAULT_SECONDS)
-    run_parser.add_argument("--connect-timeout", type=float, default=30.0)
-    run_parser.add_argument(
-        "--existing-endpoint-only",
-        action="store_true",
-        help="Capture only an existing host-local OCPP endpoint; never fall back to ARP/address claiming.",
-    )
-    run_parser.add_argument(
-        "--passive-diagnostic-only",
-        action="store_true",
-        help="Record and report an existing host-local endpoint without installing a redirect.",
-    )
+    # Older diagnostic scripts explicitly requested these now-invariant limits.
+    for flag in ("--existing-endpoint-only", "--passive-diagnostic-only"):
+        run_parser.add_argument(flag, action="store_true", help=argparse.SUPPRESS)
     run_parser.add_argument(
         "--force-passive-capture",
         action="store_true",

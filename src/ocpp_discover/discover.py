@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import argparse
+import math
 import ipaddress
 import json
 import os
@@ -76,28 +76,6 @@ def load_address_claim(state_dir: str | Path) -> AddressClaim:
     if not _INTERFACE.fullmatch(interface) or ":" in address:
         raise RuntimeError("invalid_address_claim")
     return AddressClaim(interface=interface, address=address)
-
-
-def claim_address(candidate: DiscoveryCandidate, state_dir: str | Path) -> AddressClaim:
-    require_root()
-    if not _INTERFACE.fullmatch(candidate.interface):
-        raise ValueError("invalid_interface")
-    address = str(ipaddress.ip_address(candidate.target_ip))
-    if ":" in address:
-        raise ValueError("target_must_be_ipv4")
-    path = _claim_path(state_dir)
-    if path.exists():
-        raise RuntimeError("address_claim_exists")
-    if address in interface_addresses(candidate.interface):
-        raise RuntimeError("target_address_already_present")
-    claim = AddressClaim(candidate.interface, address)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(claim.to_json(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    result = _run_ip(["ip", "address", "add", f"{address}/32", "dev", candidate.interface])
-    if result.returncode != 0:
-        path.unlink(missing_ok=True)
-        raise _ip_error(result, "address_add_failed")
-    return claim
 
 
 def cleanup_address(state_dir: str | Path) -> AddressClaim:
@@ -177,17 +155,6 @@ def _redirect_path(state_dir: str | Path) -> Path:
     return Path(state_dir).expanduser() / _REDIRECT_STATE
 
 
-def _write_state(state_dir: str | Path, phase: str, candidate: DiscoveryCandidate | None = None, charger_id: str | None = None) -> None:
-    path = _state_path(state_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"phase": phase, "charger_id": charger_id, "candidate": candidate.to_json() if candidate else None}
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def _write_redirect(state_dir: str | Path, receipt: RedirectReceipt) -> None:
-    _redirect_path(state_dir).write_text(json.dumps(receipt.to_json(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
 def _refuse_stale_files(state_dir: str | Path) -> None:
     root = Path(state_dir).expanduser()
     if any((root / name).exists() for name in (_DISCOVERY_STATE, _ADDRESS_STATE, _REDIRECT_STATE)):
@@ -223,17 +190,17 @@ def run_discovery(
     interface: str = _DEFAULT_INTERFACE,
     listen_port: int = 9000,
     grace_seconds: float = 10.0,
-    arp_seconds: float = _DEFAULT_SECONDS,
     tcp_seconds: float = _DEFAULT_SECONDS,
-    connect_timeout: float = 30.0,
-    min_requests: int = _MIN_REQUESTS,
     poll_interval: float = 0.5,
-    existing_endpoint_only: bool = False,
-    passive_diagnostic_only: bool = False,
     force_passive_capture: bool = False,
     passive_capture_log: str | Path | None = None,
 ) -> DiscoveryResult:
+    """Observe once. Only managed commissioning can install new adaptation."""
     require_root()
+    if not math.isfinite(tcp_seconds) or not 0 < tcp_seconds <= 30:
+        raise ValueError("invalid_capture_window")
+    if not math.isfinite(grace_seconds) or not 0 <= grace_seconds <= 30:
+        raise ValueError("invalid_grace_window")
     _refuse_stale_files(state_dir)
     if not force_passive_capture:
         existing = wait_for_charger(data_dir, grace_seconds, poll_interval)
@@ -242,52 +209,13 @@ def run_discovery(
     if redirect_tools.table_exists():
         raise RuntimeError("redirect_table_exists")
 
-    address_claimed = False
-    redirect_applied = False
-    candidate: DiscoveryCandidate | None = None
-    try:
-        receipt = discover_existing_endpoint(
-            interface=interface,
-            listen_port=listen_port,
-            seconds=tcp_seconds,
-            capture_log=passive_capture_log,
-        )
-        if receipt is not None:
-            if passive_diagnostic_only:
-                return DiscoveryResult("existing_endpoint_observed", None, None, receipt)
-            _write_state(state_dir, "existing_endpoint")
-        else:
-            if existing_endpoint_only or passive_diagnostic_only:
-                raise RuntimeError("no_existing_endpoint_websocket_upgrade")
-            candidate = discover(interface=interface, seconds=arp_seconds, min_requests=min_requests)
-            _write_state(state_dir, "candidate", candidate)
-            claim_address(candidate, state_dir)
-            address_claimed = True
-            _write_state(state_dir, "address_claimed", candidate)
-            receipt = discover_tcp(candidate, listen_port=listen_port, seconds=tcp_seconds)
-
-        _write_redirect(state_dir, receipt)
-        _write_state(state_dir, "redirect_ready", candidate)
-        redirect_tools.apply_redirect(state_dir)
-        redirect_applied = True
-        _write_state(state_dir, "waiting_for_charger", candidate)
-        charger_id = wait_for_charger(data_dir, connect_timeout, poll_interval)
-        if not charger_id:
-            raise RuntimeError("charger_connection_timeout")
-        _write_state(state_dir, "connected", candidate, charger_id)
-        return DiscoveryResult("connected", charger_id, candidate, receipt)
-    except Exception:
-        try:
-            if redirect_applied or _redirect_path(state_dir).exists():
-                if redirect_applied and redirect_tools.table_exists():
-                    redirect_tools.remove_redirect(state_dir)
-                else:
-                    _redirect_path(state_dir).unlink(missing_ok=True)
-            if address_claimed or _claim_path(state_dir).exists():
-                cleanup_address(state_dir)
-        finally:
-            _state_path(state_dir).unlink(missing_ok=True)
-        raise
+    receipt = discover_existing_endpoint(
+        interface=interface, listen_port=listen_port, seconds=tcp_seconds,
+        capture_log=passive_capture_log,
+    )
+    if receipt is None:
+        raise RuntimeError("no_existing_endpoint_websocket_upgrade")
+    return DiscoveryResult("existing_endpoint_observed", None, None, receipt)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -300,11 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                 interface=args.interface,
                 listen_port=args.listen_port,
                 grace_seconds=args.grace_seconds,
-                arp_seconds=args.arp_seconds,
                 tcp_seconds=args.tcp_seconds,
-                connect_timeout=args.connect_timeout,
-                existing_endpoint_only=args.existing_endpoint_only,
-                passive_diagnostic_only=args.passive_diagnostic_only,
                 force_passive_capture=args.force_passive_capture,
                 passive_capture_log=args.passive_capture_log,
             )

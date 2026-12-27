@@ -56,9 +56,9 @@ def test_promotion_failure_cleans_direct_live_redirect(monkeypatch):
     monkeypatch.setattr(provisional, "remove", lambda: calls.append("remove"))
     monkeypatch.setattr(service, "_reject_known_lab_destination", lambda _: None)
     with pytest.raises(RuntimeError, match="persistence_failed"):
-        service._wait_then_discover(
-            data_dir="/fixture", runtime_dir="/fixture/run", persistent_dir="/fixture/state",
-            interface="eth0", listen_port=9000, grace_seconds=0, arp_seconds=3,
+        service.commission_direct(
+            data_dir="/fixture", persistent_dir="/fixture/state",
+            interface="eth0", listen_port=9000, arp_seconds=3,
             tcp_seconds=3, connect_timeout=3, direct_pair=(PEER, TARGET),
         )
     assert calls == ["remove"]

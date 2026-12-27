@@ -28,11 +28,17 @@ ocpp-discover commission
 ocpp-discover status [--json]
 ocpp-discover diagnostics [--json]
 ocpp-discover dhcp-observe --interface IFACE [--seconds 15]
-ocpp-discover run ...
+ocpp-discover run --data-dir ACTIVE_SCHEMA_DIR --state-dir /run/ocpp-discover
 ocpp-discover cleanup --state-dir /run/ocpp-discover
 ```
 
 `status` is cheap and read-only. `diagnostics` compares the proven endpoint with persistent and live nftables state and may require root because Discover's durable state is root-owned.
+
+`run` is now a passive TCP diagnostic. It never claims an ARP address or
+installs a redirect. An existing connection can end the grace check early.
+Use `--force-passive-capture` to observe anyway. The old `--arp-seconds`
+and `--connect-timeout` options for `run` are retired. Use `commission`
+for an intentional adaptation. Reserve `cleanup` for reviewed legacy state.
 
 ### On-demand lifecycle
 
@@ -50,8 +56,12 @@ boot recovery, charger reconnect, fresh OCPP traffic and Reports. Remove the
 override before upgrading. Never fabricate a marker or erase state to bypass
 the checks. Stop for review if the evidence is incomplete.
 
-The existing systemd unit becomes disabled and inactive and has no restart
-policy. Explicitly commission or validate one endpoint using:
+The current installer replaces the disabled one-shot with a static unit.
+Expect `systemctl is-enabled ocpp-discover.service` to print `static` and
+the idle unit to be inactive. It has no boot target, timer or restart policy.
+Deployment only selects the profile. Even `wired_auto` selects an endpoint
+within a manual attempt. Commissioning checks inherited state without replaying
+address journals. Missing live adaptation requires review. Explicitly commission or validate one endpoint using:
 
 ```sh
 sudo ocpp-discover commission
@@ -97,8 +107,8 @@ their own ownership and field review before an explicit migration.
   direct connections that need no redirect.
 - Confirm actual original ingress destination, successful new sessions,
   Heartbeats and Reports replication. During P2 qualification, test reboot
-  with Discover disabled and verify Watchtower remains reachable. Restore the
-  original lifecycle if evidence is missing.
+  with commissioning inactive and verify Watchtower remains reachable.
+  Stop for review if evidence is missing.
 
 #### P2 qualification evidence
 
@@ -122,7 +132,7 @@ watermark, current transport tuple, live rules and hashes of the receipt
 and fragment, IP/alias journals, DHCP service state, Reports forwarding
 watermark and management health. **Do not proceed** if the rule has multiple
 owners, legacy duplicate live rules, an unresolved alias or an open
-transaction. Verify commissioning is inactive and disabled. Leave boot restore enabled. Require a genuinely new connection at the original endpoint
+transaction. Verify commissioning is inactive and static. Leave boot restore enabled. Require a genuinely new connection at the original endpoint
 within five minutes, five consecutive fresh session-linked Heartbeats,
 unchanged baseline networking and CSMS PID, and Reports/management
 continuity. A surviving old WebSocket is not acceptance. Do not force a
@@ -187,20 +197,19 @@ CSMS/Discover directories and calls the read-only
 `MainPID` and its unambiguous `serve --data-dir`, the real directory and
 the existing readable SQLite evidence database, including essential event and
 session-link tables and a valid schema version. The Discover unit repeats that
-check with `ExecStartPre` on startup/restart, failing before capture or new
+check with `ExecStartPre` on each explicit attempt, failing before capture or new
 redirect work when the storage contract cannot be established. Validation
 does not initialize or migrate SQLite, and failure does not authorize
 discarding Discover's existing persistent adaptation or firewall state.
 
-An enabled or active `ocpp-discover.service` is **not** proof of correct
-field connectivity. Compare the installed revision and both effective
+An enabled `ocpp-discover.service` indicates lifecycle drift. Compare the installed revision and both effective
 service configurations with actual runtime health before claiming a deployed
 fix. A merged source change alone does not establish that a particular node has
-been upgraded. The storage validation runs on startup, not continuously.
+been upgraded. Storage validation runs before each attempt.
 
 ### First discovery
 
-When no proven adaptation exists, Discover waits for qualifying first-contact evidence.
+With no proven adaptation, each explicit attempt observes a bounded window for first-contact evidence. A quiet window ends the attempt.
 
 On a properly isolated charger-facing interface, two matching SYN attempts
 within 30 seconds to a non-local IPv4 TCP/80 destination can select one

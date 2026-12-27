@@ -2,7 +2,7 @@
 
 [Development](development.md) | [Operator guide](discover.md)
 
-The optional sandbox tests synthetic evidence only. It never authorizes field persistence or recovery. The running service rejects reserved test destinations before promotion.
+The optional sandbox tests synthetic evidence only. It never authorizes field persistence or recovery. The manual commissioning attempt rejects reserved test destinations before promotion.
 
 ## Optional namespace sandbox
 

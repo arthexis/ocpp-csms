@@ -154,7 +154,7 @@ def main() -> None:
                 check=False,
             ).stdout.strip()
 
-        expected_enabled, expected_active = "disabled", "inactive"
+        expected_enabled, expected_active = "static", "inactive"
         if (state("ocpp-discover.service", "is-enabled") != expected_enabled
                 or state("ocpp-discover.service", "is-active") != expected_active):
             raise AssertionError("installed Discover state differs from recorded lifecycle")

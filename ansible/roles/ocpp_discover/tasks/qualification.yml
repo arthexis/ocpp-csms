@@ -75,7 +75,7 @@
 
 - name: Inspect effective Discover service state
   ansible.builtin.command:
-    argv: [systemctl, show, "{{ ocpp_discover_service_name }}", -p, LoadState, -p, Type, -p, ActiveState, -p, UnitFileState]
+    argv: [systemctl, show, --all, -p, TriggeredBy, "{{ ocpp_discover_service_name }}", -p, LoadState, -p, Type, -p, ActiveState, -p, UnitFileState]
   register: ocpp_discover_systemd_state
   changed_when: false
   failed_when: false
@@ -86,7 +86,10 @@
       - >-
         ('LoadState=not-found' in ocpp_discover_unit_lines and not (ocpp_discover_unit_present | bool))
         or ((ocpp_discover_unit_present | bool) and 'LoadState=loaded' in ocpp_discover_unit_lines
-            and 'Type=oneshot' in ocpp_discover_unit_lines and 'UnitFileState=disabled' in ocpp_discover_unit_lines
+            and 'Type=oneshot' in ocpp_discover_unit_lines
+            and 'TriggeredBy=' in ocpp_discover_unit_lines
+            and ('UnitFileState=disabled' in ocpp_discover_unit_lines
+                 or 'UnitFileState=static' in ocpp_discover_unit_lines)
             and ('ActiveState=inactive' in ocpp_discover_unit_lines or 'ActiveState=failed' in ocpp_discover_unit_lines))
     fail_msg: Inspect the existing Discover unit and finish any active operation before upgrading.
   vars:

@@ -74,7 +74,7 @@ def attempt(
         provisional._apply_exact(candidate)
 
     return first_contact._run_local_syn_discovery(
-        initial_evidence=capture, candidate=candidate, data_dir=data_dir,
+        candidate=candidate, data_dir=data_dir,
         tcp_seconds=tcp_seconds, connect_timeout=connect_timeout,
         apply_exact=apply_exact,
     )

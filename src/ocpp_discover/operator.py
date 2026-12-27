@@ -40,8 +40,8 @@ def status_report(
         "service": active,
         "enabled": enabled,
         "lifecycle": mode,
-        "resident_expected": mode == "resident" and enabled == "enabled",
-        "intentional_inactivity": mode == "on_demand" and active == "inactive",
+        "resident_expected": False,
+        "intentional_inactivity": mode == "on_demand" and active == "inactive" and enabled in {"static", "disabled"},
         "persistent_adaptation": "present" if path.exists() else "absent",
         "persistent_path": str(path),
     }
