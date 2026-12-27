@@ -44,7 +44,7 @@ def test_non_lab_destination_not_promoted_without_proven_result(tmp_path, monkey
     monkeypatch.setattr(service.direct_first_contact, "attempt",
                         lambda **kwargs: SimpleNamespace(receipt=None, charger_id=None))
     with pytest.raises(RuntimeError, match="discovery_did_not_produce_proven_adaptation"):
-        service.commission_direct(data_dir=tmp_path, runtime_dir=tmp_path,
+        service.commission_direct(data_dir=tmp_path, direct_pair=("10.0.0.2", "10.0.0.1"),
                                     persistent_dir=tmp_path / "field", interface="eth0",
                                     listen_port=9000, arp_seconds=0,
                                     tcp_seconds=0, connect_timeout=0)

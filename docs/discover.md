@@ -28,11 +28,17 @@ ocpp-discover commission
 ocpp-discover status [--json]
 ocpp-discover diagnostics [--json]
 ocpp-discover dhcp-observe --interface IFACE [--seconds 15]
-ocpp-discover run ...
+ocpp-discover run --data-dir ACTIVE_SCHEMA_DIR --state-dir /run/ocpp-discover
 ocpp-discover cleanup --state-dir /run/ocpp-discover
 ```
 
 `status` is cheap and read-only. `diagnostics` compares the proven endpoint with persistent and live nftables state and may require root because Discover's durable state is root-owned.
+
+`run` is now a passive TCP diagnostic. It never claims an ARP address or
+installs a redirect. An existing connection can end the grace check early.
+Use `--force-passive-capture` to observe anyway. The old `--arp-seconds`
+and `--connect-timeout` options for `run` are retired. Use `commission`
+for an intentional adaptation. Reserve `cleanup` for reviewed legacy state.
 
 ### On-demand lifecycle
 

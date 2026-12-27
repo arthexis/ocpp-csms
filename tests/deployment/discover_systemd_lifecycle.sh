@@ -141,24 +141,6 @@ else:
 PY
 }
 snapshot() {
-  python3 - "$1" <<'PY'
-import hashlib
-from pathlib import Path
-import sqlite3
-import sys
-database = Path(sys.argv[1]).resolve(strict=True)
-connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=5)
-try:
-    connection.execute("PRAGMA query_only=ON")
-    if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-        raise SystemExit("SQLite integrity_check failed")
-    snapshot = "\n".join(connection.iterdump()).encode("utf-8")
-    print(hashlib.sha256(snapshot).hexdigest())
-finally:
-    connection.close()
-PY
-}
-snapshot() {
   sudo python3 - <<'PY'
 from hashlib import sha256
 from pathlib import Path

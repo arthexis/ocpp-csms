@@ -157,62 +157,6 @@ def test_host_addresses_reads_ipv4_across_all_interfaces(monkeypatch):
     assert calls == [["ip", "-j", "address", "show"]]
 
 
-def test_claim_address_requires_root_and_refuses_preexisting_address(tmp_path, monkeypatch):
-    monkeypatch.setattr(discover.os, "geteuid", lambda: 1000)
-    with pytest.raises(RuntimeError, match="root_required"):
-        discover.claim_address(candidate(), tmp_path)
-
-    monkeypatch.setattr(discover.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(discover, "interface_addresses", lambda interface: {"192.168.129.1"})
-    with pytest.raises(RuntimeError, match="target_address_already_present"):
-        discover.claim_address(candidate(), tmp_path)
-    assert not (tmp_path / "address.json").exists()
-
-
-def test_claim_address_records_ownership_before_exact_ip_add(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(discover.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(discover, "interface_addresses", lambda interface: {"10.0.0.5"})
-
-    class Result:
-        returncode = 0
-        stderr = ""
-
-    def run_ip(command):
-        calls.append(command)
-        assert (tmp_path / "address.json").exists()
-        return Result()
-
-    monkeypatch.setattr(discover, "_run_ip", run_ip)
-
-    claim = discover.claim_address(candidate(), tmp_path)
-    assert claim == discover.AddressClaim("eth0", "192.168.129.1")
-    assert calls == [["ip", "address", "add", "192.168.129.1/32", "dev", "eth0"]]
-    assert json.loads((tmp_path / "address.json").read_text()) == {"address": "192.168.129.1", "interface": "eth0"}
-
-
-def test_claim_address_removes_receipt_when_ip_add_fails(tmp_path, monkeypatch):
-    monkeypatch.setattr(discover.os, "geteuid", lambda: 0)
-    monkeypatch.setattr(discover, "interface_addresses", lambda interface: set())
-
-    class Result:
-        returncode = 2
-        stderr = "RTNETLINK answers: File exists"
-
-    monkeypatch.setattr(discover, "_run_ip", lambda command: Result())
-
-    with pytest.raises(RuntimeError, match="File exists"):
-        discover.claim_address(candidate(), tmp_path)
-    assert not (tmp_path / "address.json").exists()
-
-
-def test_claim_address_refuses_existing_ownership_receipt(tmp_path, monkeypatch):
-    (tmp_path / "address.json").write_text('{"interface":"eth0","address":"192.168.129.1"}')
-    monkeypatch.setattr(discover.os, "geteuid", lambda: 0)
-    with pytest.raises(RuntimeError, match="address_claim_exists"):
-        discover.claim_address(candidate(), tmp_path)
-
-
 def test_cleanup_removes_only_owned_address_and_receipt(tmp_path, monkeypatch):
     (tmp_path / "address.json").write_text('{"interface":"eth0","address":"192.168.129.1"}')
     calls = []
