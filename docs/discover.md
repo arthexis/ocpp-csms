@@ -107,8 +107,8 @@ their own ownership and field review before an explicit migration.
   direct connections that need no redirect.
 - Confirm actual original ingress destination, successful new sessions,
   Heartbeats and Reports replication. During P2 qualification, test reboot
-  with Discover disabled and verify Watchtower remains reachable. Restore the
-  original lifecycle if evidence is missing.
+  with commissioning inactive and verify Watchtower remains reachable.
+  Stop for review if evidence is missing.
 
 #### P2 qualification evidence
 
@@ -197,20 +197,19 @@ CSMS/Discover directories and calls the read-only
 `MainPID` and its unambiguous `serve --data-dir`, the real directory and
 the existing readable SQLite evidence database, including essential event and
 session-link tables and a valid schema version. The Discover unit repeats that
-check with `ExecStartPre` on startup/restart, failing before capture or new
+check with `ExecStartPre` on each explicit attempt, failing before capture or new
 redirect work when the storage contract cannot be established. Validation
 does not initialize or migrate SQLite, and failure does not authorize
 discarding Discover's existing persistent adaptation or firewall state.
 
-An enabled or active `ocpp-discover.service` is **not** proof of correct
-field connectivity. Compare the installed revision and both effective
+An enabled `ocpp-discover.service` indicates lifecycle drift. Compare the installed revision and both effective
 service configurations with actual runtime health before claiming a deployed
 fix. A merged source change alone does not establish that a particular node has
-been upgraded. The storage validation runs on startup, not continuously.
+been upgraded. Storage validation runs before each attempt.
 
 ### First discovery
 
-When no proven adaptation exists, Discover waits for qualifying first-contact evidence.
+With no proven adaptation, each explicit attempt observes a bounded window for first-contact evidence. A quiet window ends the attempt.
 
 On a properly isolated charger-facing interface, two matching SYN attempts
 within 30 seconds to a non-local IPv4 TCP/80 destination can select one

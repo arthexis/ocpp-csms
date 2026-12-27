@@ -421,9 +421,26 @@ table ip lab_snat {
             run(*ns("sat", sys.executable, "-c", restore))
             reconnect_without_discover(port, state, "boot-rule reload reconnect")
             run(*ns("sat", "nft", "delete", "table", "ip", "ocpp_field_redirect"))
-            if port == 8000:
-                run(*ns("sat", "nft", "-f", "/etc/ocpp-discover/nftables.conf"))
-            discover(port, "persistent", persistent=state)
+            # Missing live state must halt commissioning before capture or repair.
+            proof = (state / "discovered.json").read_bytes()
+            check_missing = f"""
+from ocpp_discover.commission import commission
+try:
+    commission(data_dir={str(data)!r}, persistent_dir={str(state)!r},
+               runtime_dir={str(runtime)!r}, interface='eth0', listen_port=9000,
+               wired_auto=True, tcp_seconds=1, connect_timeout=1)
+except RuntimeError as exc:
+    assert str(exc) == 'persistent_live_adaptation_missing', exc
+else:
+    raise AssertionError('commissioning accepted missing live state')
+"""
+            run(*ns("sat", sys.executable, "-c", check_missing))
+            assert (state / "discovered.json").read_bytes() == proof
+            assert "ocpp_field_redirect" not in run(
+                *ns("sat", "nft", "list", "tables"), capture_output=True,
+            ).stdout
+            run(*ns("sat", "nft", "-f", "/etc/ocpp-discover/nftables.conf"))
+            discover(port, "persistent", persistent=state, commissioning=True)
             run(*ns("sat", "nft", "delete", "table", "ip", "ocpp_field_redirect"))
             Path("/etc/ocpp-discover/nftables.conf").unlink()
         occupied = subprocess.Popen(ns("sat", sys.executable, "-m", "http.server", "8181",

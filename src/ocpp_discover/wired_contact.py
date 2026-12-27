@@ -11,7 +11,7 @@ import re
 import socket
 import subprocess
 
-from ocpp_discover import diagnosis, direct_evidence, discover, first_contact, persistence, provisional, redirect
+from ocpp_discover import diagnosis, direct_evidence, discover, first_contact, provisional, redirect
 from ocpp_discover.capture import _bounded_tcpdump
 from ocpp_discover.redirect import RedirectReceipt
 from ocpp_discover.websocket import _TCP_PACKET, _tcp_blocks
@@ -208,16 +208,8 @@ def observe_persistent(*, scope: Scope, receipt: RedirectReceipt, data_dir,
                        tcp_seconds: float, connect_timeout: float):
     index = guard(scope, receipt.interface, redirecting=True)
     config = diagnosis.inspect_configuration(receipt)
-    if not config.configured_matches:
+    if not config.configured_matches or not config.live_table_present:
         raise RuntimeError("wired_contact_persistent_mismatch")
-    if not config.live_table_present:
-        if not redirect.listener_available(receipt.listen_port):
-            raise RuntimeError("listener_unavailable")
-        result = redirect._run_nft(
-            ["nft", "-f", "-"], input_text="create table ip ocpp_field_redirect\n" + persistence.render_persistent_ruleset(receipt),
-        )
-        if result.returncode:
-            raise redirect._nft_error(result, "wired_live_ruleset_restore_failed")
     _verify_live(receipt)
     watermark = first_contact._event_watermark(data_dir)
     observed = capture(scope, receipt.interface, tcp_seconds, port=receipt.destination_port)

@@ -19,7 +19,7 @@ spec.loader.exec_module(probe)
 @pytest.mark.parametrize("fault", [
     "none", "schema", "network", "missing", "restore", "mode", "owner", "group",
     "link", "hardlink", "directory", "missing_and_link", "stale", "enabled", "dropin",
-    "active", "wrong_path", "missing_property", "failed_show", "failed_verify",
+    "active", "timer", "wrong_path", "missing_property", "failed_show", "failed_verify",
 ])
 def test_verify_live_units(tmp_path, monkeypatch, fault):
     commission, restore = [tmp_path / name for name in ("commission.service", "restore.service")]
@@ -60,6 +60,8 @@ def test_verify_live_units(tmp_path, monkeypatch, fault):
         state = dict(LoadState="loaded", Type="oneshot", FragmentPath=str(tmp_path / cmd[-1]),
                      NeedDaemonReload="no", UnitFileState="static" if cmd[-1] == commission.name else "enabled",
                      ActiveState="inactive", DropInPaths="")
+        if cmd[-1] == commission.name:
+            state["TriggeredBy"] = "ocpp-discover.timer" if fault == "timer" else ""
         state.update({
             "stale": {"NeedDaemonReload": "yes"}, "enabled": {"UnitFileState": "enabled"},
             "dropin": {"DropInPaths": "/override.conf"}, "active": {"ActiveState": "active"},

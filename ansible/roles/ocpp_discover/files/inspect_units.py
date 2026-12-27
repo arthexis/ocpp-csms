@@ -28,6 +28,8 @@ def loaded(path, enabled):
         "NeedDaemonReload": "no", "UnitFileState": enabled, "ActiveState": "inactive",
         "DropInPaths": "",
     }
+    if enabled == "static":
+        expected["TriggeredBy"] = ""
     output = subprocess.check_output([
         "systemctl", "show", "--all", "--property=" + ",".join(expected), "--", path.name,
     ], text=True)
