@@ -24,7 +24,8 @@ def configured(directory):
     if not station or len(station) > 100 or os.getenv("OCPP_SHADOW_STATION"):
         return None
     try:
-        trial = Trial(station, directory, ROOT)
+        mode = os.getenv("OCPP_TRANSACTION_SHADOW_POLICY", "csv")
+        trial = Trial(station, directory, ROOT, mode)
         threading.Thread(target=trial.run, name="transaction-shadow", daemon=True).start()
         return trial
     except Exception:
@@ -33,7 +34,11 @@ def configured(directory):
 
 
 class Trial:
-    def __init__(self, station, directory, root):
+    def __init__(self, station, directory, root, mode="csv"):
+        if mode not in ("csv", "absent-v1"):
+            raise ValueError
+        self.absent = mode == "absent-v1"
+        self.guard = None
         self.station = station
         self.directory = directory
         self.root = root
@@ -66,8 +71,11 @@ class Trial:
         LOG.info("Transaction shadow %s counts=%s", name, self.types)
 
     def check(self):
-        if (self.failed.is_set() or not (self.root / "claimed").is_file()
-                or shadow._identity(self.policy) != self.identity):
+        if self.failed.is_set() or not (self.root / "claimed").is_file():
+            raise ValueError
+        if self.absent:
+            self.guard.check()
+        elif shadow._identity(self.policy) != self.identity:
             raise ValueError
 
     def run(self):
@@ -84,10 +92,15 @@ class Trial:
             (self.root / "claimed").touch(mode=0o600, exist_ok=False)
             claimed = True
             ticket.unlink()
-            self.identity = shadow._identity(self.policy)
-            if not shadow.load_rfid_authorization(self.directory).valid:
-                raise ValueError
-            self.digest = hashlib.sha256(self.policy.read_bytes()).hexdigest()
+            if self.absent:
+                from .absent_policy import AbsenceGuard
+                self.guard = AbsenceGuard(self.policy)
+                self.digest = "ABSENT-V1"
+            else:
+                self.identity = shadow._identity(self.policy)
+                if not shadow.load_rfid_authorization(self.directory).valid:
+                    raise ValueError
+                self.digest = hashlib.sha256(self.policy.read_bytes()).hexdigest()
             self.check()
             self.armed.set()
             self.state("ARMED")
@@ -97,6 +110,8 @@ class Trial:
                     item = self.pending.get(timeout=2)
                 except queue.Empty:
                     item = None
+                if self.absent:
+                    self.check()
                 if self.auth and time.monotonic() >= self.auth[0]:
                     self.auth = None
                 if item is not None and self.observe(*item):
@@ -104,6 +119,8 @@ class Trial:
                     self.armed.clear()
                     self.state("COMPARING")
                     self.deliver()
+                    if self.absent:
+                        self.check()
                     self.state("DISARMED_SENT")
                     return
                 item = None
@@ -115,6 +132,8 @@ class Trial:
                     LOG.warning("Transaction shadow stopped")
         finally:
             self.armed.clear()
+            if self.guard is not None:
+                self.guard.close()
             self.auth = self.tx = None
             self.frames.clear()
             while not self.pending.empty():

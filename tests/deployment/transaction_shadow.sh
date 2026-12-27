@@ -19,20 +19,34 @@ sudo install -m 644 docs/$unit.path /run/systemd/system/$unit.path
 sudo systemctl daemon-reload
 sudo systemd-analyze verify /run/systemd/system/$unit.{service,path}
 trap 'sudo systemctl stop ocpp-blood-shadow.path ocpp-blood-shadow.service' EXIT
-sudo systemctl start "$unit.path"
-systemctl is-active "$unit.path"
-test "$(systemctl show "$unit.service" -p ActiveState --value)" = inactive
-sudo systemd-run --quiet --wait --collect --pipe --uid="$(id -un)" --working-directory="$PWD" \
-  --property=SupplementaryGroups=ocpp-shadow-feed --property=NoNewPrivileges=yes \
-  --setenv=TRIAL_LIVE=1 --setenv=HOME="$HOME" "$(command -v python)" -m pytest -sv \
-  'tests/session/test_transaction_shadow.py::test_connected_station[True]'
-for i in {1..100}; do
-  if ! systemctl is-active --quiet "$unit.service"; then break; fi
-  sleep .1
-done
-test "$(systemctl show "$unit.service" -p ActiveState --value)" = inactive
-test "$(systemctl show "$unit.service" -p Result --value)" = success
-sudo journalctl -b -u "$unit.service" --no-pager -o cat |
-  grep -F '{"seen":4,"matched":4,"different":0,"unmapped":0,"unsupported":0,"meter_checks":1,'
-test ! -e "$root/ready"
-sudo test ! -e /run/$unit/in
+exercise() {
+  local test_case=$1 count=$2
+  sudo systemctl start "$unit.path"
+  systemctl is-active "$unit.path"
+  test "$(systemctl show "$unit.service" -p ActiveState --value)" = inactive
+  sudo systemd-run --quiet --wait --collect --pipe --uid="$(id -un)" --working-directory="$PWD" \
+    --property=SupplementaryGroups=ocpp-shadow-feed --property=NoNewPrivileges=yes \
+    --setenv=TRIAL_LIVE=1 --setenv=HOME="$HOME" "$(command -v python)" -m pytest -sv \
+    "tests/session/test_transaction_shadow.py::$test_case"
+  for i in {1..100}; do
+    if ! systemctl is-active --quiet "$unit.service"; then break; fi
+    sleep .1
+  done
+  test "$(systemctl show "$unit.service" -p ActiveState --value)" = inactive
+  test "$(systemctl show "$unit.service" -p Result --value)" = success
+  sudo journalctl -b -u "$unit.service" --no-pager -o cat |
+    grep -F '{"seen":'"$count"',"matched":'"$count"',"different":0,"unmapped":0,"unsupported":0,"meter_checks":1,'
+  test ! -e "$root/ready"
+  sudo test ! -e /run/$unit/in
+  sudo systemctl stop "$unit.path"
+}
+
+exercise 'test_connected_station[True]' 4
+# A separate synthetic trial with a fresh arm directory and no credential.
+sudo mv "$root" "$root.csv"
+sudo install -d -m 700 -o "$(id -un)" "$root"
+sed -e '/^LoadCredential=/d' -e 's/ --live$/ --live-absent-v1/' "$2" |
+  sudo install -m 644 /dev/stdin /run/systemd/system/$unit.service
+sudo systemctl daemon-reload
+sudo systemd-analyze verify /run/systemd/system/$unit.{service,path}
+exercise test_direct_start 3
