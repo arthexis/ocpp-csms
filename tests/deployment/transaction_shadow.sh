@@ -22,7 +22,9 @@ trap 'sudo systemctl stop ocpp-blood-shadow.path ocpp-blood-shadow.service' EXIT
 sudo systemctl start "$unit.path"
 systemctl is-active "$unit.path"
 test "$(systemctl show "$unit.service" -p ActiveState --value)" = inactive
-sudo -u "$(id -un)" -g ocpp-shadow-feed env TRIAL_LIVE=1 "$(command -v python)" -m pytest -sv \
+sudo systemd-run --quiet --wait --collect --pipe --uid="$(id -un)" --working-directory="$PWD" \
+  --property=SupplementaryGroups=ocpp-shadow-feed --property=NoNewPrivileges=yes \
+  --setenv=TRIAL_LIVE=1 --setenv=HOME="$HOME" "$(command -v python)" -m pytest -sv \
   'tests/session/test_transaction_shadow.py::test_connected_station[True]'
 for i in {1..100}; do
   if ! systemctl is-active --quiet "$unit.service"; then break; fi
@@ -33,4 +35,4 @@ test "$(systemctl show "$unit.service" -p Result --value)" = success
 sudo journalctl -b -u "$unit.service" --no-pager -o cat |
   grep -F '{"seen":4,"matched":4,"different":0,"unmapped":0,"unsupported":0,"meter_checks":1,'
 test ! -e "$root/ready"
-test ! -e /run/$unit/in
+sudo test ! -e /run/$unit/in
