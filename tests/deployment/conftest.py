@@ -82,6 +82,8 @@ def copy_dispatcher():
             'exec ansible-playbook "$@"\n'
         )
         launcher.chmod(0o755)
+        for name in ('run-timed-playbook.sh', 'timed_playbook.py'):
+            shutil.copy2(root / 'bootstrap' / name, bootstrap / name)
         return copied
 
     return create

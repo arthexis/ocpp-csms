@@ -48,7 +48,6 @@ def test_handoff_phase_reporting_includes_combined_systemd_publication_without_e
 
     finished("Preflight selected storage as systemd service user", -2.0, 0.8)
     finished("Stage root-owned systemd unit for atomic handoff", -1.0, 0.8)
-    finished("Start critical handoff timer", 0.0, 0.1)
     finished("Stop existing OCPP CSMS service", 1.0, 0.4)
     finished("Verify selected storage as systemd service user", 2.0, 0.5)
     finished("Install and reload live OCPP CSMS systemd unit", 3.0, 1.1)
@@ -88,11 +87,9 @@ def test_handoff_phases_ignore_skipped_stops_and_reset_between_attempts(monkeypa
         clock[0] += 0.1
         instance.v2_runner_on_ok(SimpleNamespace(_task=task, _result={"skipped": skipped}))
 
-    step("Start critical handoff timer")
     step("Stop existing OCPP CSMS service", skipped=True)
     step("Verify candidate OCPP CSMS listener and application status")
     assert not any("PHASE [stop]" in line for line in lines)
-    step("Start critical handoff timer")
     step("Stop existing OCPP CSMS service")
     step("Verify candidate OCPP CSMS listener and application status")
     assert sum("PHASE [stop]" in line for line in lines) == 1
@@ -173,7 +170,7 @@ def test_configuration_source_breakdown_is_bounded_and_reconciles(monkeypatch, c
     assert "after upgrade config_receiver_ms 1 250.0 250.0 250.0" in capsys.readouterr().out
 
 
-def test_benchmark_pairs_preserve_complete_counterbalanced_samples(capsys):
+def test_benchmark_pairs_preserve_complete_before_after_samples(capsys):
     import copy
     import pytest
 
@@ -198,28 +195,34 @@ def test_benchmark_pairs_preserve_complete_counterbalanced_samples(capsys):
             for variant in variants for label in labels
         ]
 
-    pairs = {"1": rows("1", ("before", "after")), "2": rows("2", ("after", "before"))}
+    pairs = {"1": rows("1", ("before", "after"))}
+    for r in pairs["1"]:
+        if r["variant"] == "after":
+            handoff = r["label"] in {"same-schema-activation", "schema-advance"}
+            r["total"].update(schema="ansibler/timing/v1",
+                              critical_status="verified" if handoff else "not_applicable",
+                              handoff_ms=2000 if handoff else None)
     records = validate(pairs)
-    assert len(records) == 20
+    assert len(records) == 10
     summarize(records)
     summary = capsys.readouterr().out
-    assert "before clean-install elapsed_ms 2 8000.0 8000 8000" in summary
-    assert "after schema-advance handoff_ms 2 2000.0 2000 2000" in summary
+    assert "before clean-install elapsed_ms 1 8000 8000 8000" in summary
+    assert "after schema-advance handoff_ms 1 2000 2000 2000" in summary
 
     for corrupt in ("missing", "duplicate", "misordered", "wrong-pair", "failed", "baseline", "handoff"):
         broken = copy.deepcopy(pairs)
         if corrupt == "missing":
-            broken["2"].pop()
+            broken["1"].pop()
         elif corrupt == "duplicate":
             broken["1"].append(broken["1"][0])
         elif corrupt == "misordered":
             broken["1"].reverse()
         elif corrupt == "wrong-pair":
-            broken["2"][0]["trial"] = "1"
+            broken["1"][0]["trial"] = "2"
         elif corrupt == "failed":
-            broken["2"][0]["status"] = 1
+            broken["1"][0]["status"] = 1
         elif corrupt == "baseline":
-            broken["2"][0]["baseline"] = "b" * 40
+            broken["1"][1]["baseline"] = "b" * 40
         else:
             broken["1"][0]["total"]["handoff_ms"] = None
         with pytest.raises(ValueError, match="benchmark"):

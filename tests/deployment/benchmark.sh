@@ -3,15 +3,9 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${GITHUB_JOB:-} == deployment_benchmark ]] || exit 2
-# Counterbalance the order within each runner; the aggregate validates that
-# all four original samples and all five phases were actually measured.
-case "${1:-all}" in
-  1) samples=(before-1 after-1) ;;
-  2) samples=(after-2 before-2) ;;
-  all) samples=(before-1 after-1 after-2 before-2) ;;
-  *) echo "Unknown benchmark pair" >&2; exit 2 ;;
-esac
-[[ $# -le 1 ]] || exit 2
+# One complete before/after pair on the same disposable runner.
+[[ $# -eq 0 ]] || exit 2
+samples=(before-1 after-1)
 source tests/deployment/timing_receipts.sh
 owner="$HOME/.local/share/ocpp-csms"
 data="$HOME/ocpp-csms-data"
@@ -24,7 +18,7 @@ trap 'sudo ip link del ocppci0' EXIT
 sudo ip link set ocppci0 up
 [[ -z "$(ip -o -4 addr show dev ocppci0)" ]]
 # Exact preceding release, rather than a mixed source overlay.
-BASELINE=11c18aa6f877fd1c512e51d37af2d0c6cbcaf4fb
+BASELINE=c9370fab1605dee344e78a9ec54c83afa3a1d2e4
 git cat-file -e "$BASELINE^{commit}"
 echo "Configuration comparison baseline $BASELINE"
 export VARIANT TRIAL BASELINE

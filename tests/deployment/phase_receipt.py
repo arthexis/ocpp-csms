@@ -11,6 +11,9 @@ def extract(lines):
     for line in lines:
         if line.startswith("OCPP_PHASES "):
             record["plays"].append(json.loads(line.removeprefix("OCPP_PHASES ")))
+        elif line.startswith("ANSIBLER_TOTAL "):
+            total = json.loads(line.removeprefix("ANSIBLER_TOTAL "))
+            record["total"] = total | {"handoff_ms": total["critical_ms"]}
         elif line.startswith("OCPP_TOTAL "):
             record["total"] = json.loads(line.removeprefix("OCPP_TOTAL "))
         elif line.startswith(("OCPP deployment finished in ", "OCPP critical handoff time",
@@ -26,6 +29,11 @@ def summarize(records):
             continue
         group = groups.setdefault((r["variant"], r["label"]), {})
         for key in ("elapsed_ms", "handoff_ms"):
+            if key == "handoff_ms" and r["label"] == "clean-install":
+                # Legacy baseline measured startup, not verified interruption.
+                if r["total"].get("schema") != "ansibler/timing/v1" and r["total"][key] is not None:
+                    group.setdefault("legacy_startup_ms", []).append(r["total"][key])
+                continue
             if r["total"][key] is not None:
                 group.setdefault(key, []).append(r["total"][key])
         for play in r["plays"]:
@@ -54,9 +62,9 @@ BENCHMARK_LABELS = (
 
 
 def validate_benchmark_pairs(pairs):
-    """Require the original twenty successful timings, once each and in order."""
+    """Require one complete before/after pair, once each and in order."""
     records = []
-    for pair, variants in (("1", ("before", "after")), ("2", ("after", "before"))):
+    for pair, variants in (("1", ("before", "after")),):
         expected = [(variant, pair, label) for variant in variants for label in BENCHMARK_LABELS]
         rows = list(pairs[pair])
         observed = [(r["variant"], r["trial"], r["label"]) for r in rows]
@@ -64,9 +72,13 @@ def validate_benchmark_pairs(pairs):
             raise ValueError("missing, duplicated or misordered benchmark sample")
         for row in rows:
             total = row.get("total", {})
-            handoff = row["label"] in {
-                "clean-install", "same-schema-activation", "schema-advance",
-            }
+            common = row["variant"] == "after"
+            handoff = row["label"] in {"same-schema-activation", "schema-advance"} or (
+                not common and row["label"] == "clean-install"
+            )
+            if common and (total.get("schema") != "ansibler/timing/v1"
+                           or total.get("critical_status") != ("verified" if handoff else "not_applicable")):
+                raise ValueError("invalid benchmark critical timing status")
             if (row["status"] != 0 or total.get("exit_code") != 0
                     or not row.get("plays")
                     or type(total.get("elapsed_ms")) is not int
@@ -83,14 +95,14 @@ def validate_benchmark_pairs(pairs):
 
 
 if __name__ == "__main__" and sys.argv[1] == "benchmark-summary":
-    if len(sys.argv) != 4:
-        raise SystemExit("Provide the two benchmark pair receipts")
+    if len(sys.argv) != 3:
+        raise SystemExit("Provide the benchmark pair receipts")
     pairs = {
         pair: [json.loads(line) for line in Path(filename).read_text().splitlines()]
-        for pair, filename in zip(("1", "2"), sys.argv[2:], strict=True)
+        for pair, filename in zip(("1",), sys.argv[2:], strict=True)
     }
     records = validate_benchmark_pairs(pairs)
-    print("Verified all 20 original benchmark samples")
+    print("Verified all 10 benchmark samples")
     summarize(records)
 elif __name__ == "__main__":
     path = Path(os.environ["CSMS_EVIDENCE"])

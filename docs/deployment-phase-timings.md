@@ -1,12 +1,15 @@
 # Deployment timing and reuse (#440)
 
-For install, stage and expose, deploy.sh emits OCPP_TOTAL on stdout after
-cleanup, including owner lock admission and any exposure refresh. elapsed_ms
-uses the monotonic clock. exit_code preserves the wrapper result. handoff_ms
-is null without a verified stop-to-health receipt, including an unchanged
-reinstall. It includes Ansible overhead and can include initial startup with
-no incumbent. It cannot measure charger-visible disruption. The human-readable
-install and handoff receipts remain available.
+For install, stage and expose, the source-shipped Ansibler timed runner emits
+`ANSIBLER_TOTAL` (schema `ansibler/timing/v1`) at the end of controller execution,
+including an existing managed exposure refresh in the installation play.
+`elapsed_ms` uses a monotonic clock; `exit_code` preserves the playbook result.
+The `critical_ms` interval starts at an observed, changed service stop and ends
+at verified application health. A first install, stage-only or unchanged
+reinstall reports `not_applicable` and null; an interrupted or incomplete
+observation reports `unverified`. It does not measure charger-visible disruption.
+The CI now runs one before/after pair with five operations each; the previous
+baseline's clean-install handoff was startup, not downtime.
 
 OCPP_PHASES contains summed monotonic task microseconds and outcome counts
 for each playbook invocation on localhost. Skipped tasks include their

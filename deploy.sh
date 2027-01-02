@@ -201,72 +201,11 @@ configured_exposure() {
     return 0
 }
 
-# One definition of Ansible invocation. Standalone operations replace this
-# process; a normal install keeps the lock held across optional WSS refresh.
+# Product operations select their playbook; the common runner owns Ansible.
 run_playbook() {
-    execution=$1
-    playbook_name=$2
-    shift 2
-    set -- "$ROOT/bootstrap/run-playbook.sh" "$ROOT/ansible/playbooks/$playbook_name.yml" -i localhost, -c local "$@"
-    if [ "$execution" = exec ]; then
-        exec "$@"
-    fi
-    "$@"
-}
-
-report_timing() {
-    duration=$((($(monotonic_ms) - started_at) / 1000))
-    printf 'OCPP deployment finished in %ds\n' "$duration"
-    if [ ! -s "$timing_file" ]; then
-        printf 'OCPP critical handoff time: n/a (no verified handoff)\n'
-        return
-    fi
-    critical_ms=$(cat "$timing_file") || critical_ms=
-    # A broken measurement must never mask the actual playbook exit status.
-    case "$critical_ms" in
-        *[!0-9]*|'') ;;
-        *)
-            if [ "${#critical_ms}" -le 15 ]; then
-                # Normalize decimal leading zeroes before shell arithmetic.
-                critical_ms=${critical_ms#"${critical_ms%%[!0]*}"}
-                critical_ms=${critical_ms:-0}
-                verified_ms=$critical_ms
-                printf 'OCPP critical handoff time: %d.%03ds (stop requested to verified recovery)\n' \
-                    "$((critical_ms / 1000))" "$((critical_ms % 1000))"
-                return
-            fi ;;
-    esac
-    printf 'OCPP critical handoff time unavailable (invalid measurement)\n'
-}
-
-monotonic_ms() {
-    python3 -I -c 'import time; print(time.monotonic_ns() // 1000000)'
-}
-
-finish_deployment() {
-    exit_code=$?
-    trap - EXIT
-    set +e
-    if [ -n "${timing_file:-}" ]; then rm -f "$timing_file"; fi
-    ended_at=$(monotonic_ms)
-    if [ -n "$ended_at" ] && [ -n "$started_at" ]; then
-        printf 'OCPP_TOTAL {"mode":"%s","elapsed_ms":%s,"exit_code":%s,"handoff_ms":%s}\n' \
-            "$mode" "$((ended_at - started_at))" "$exit_code" "${verified_ms:-null}"
-    fi
-    exit "$exit_code"
-}
-
-run_timed_playbook() {
-    timing_file=$(mktemp) || return 1
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    playbook_status=0
-    timed_playbook=$1
+    playbook_name=$1
     shift
-    run_playbook wait "$timed_playbook" -e "ocpp_csms_timing_file=$timing_file" "$@" || playbook_status=$?
-    report_timing
-    return "$playbook_status"
+    exec "$ROOT/bootstrap/run-playbook.sh" "$ROOT/ansible/playbooks/$playbook_name.yml" -i localhost, -c local "$@"
 }
 
 run_deployment() {
@@ -288,16 +227,17 @@ run_deployment() {
         set -- -e ocpp_csms_private_diag_probe=false "$@"
     fi
 
-    status=0
-    run_timed_playbook "$playbook" "$@" || status=$?
-    if [ "$status" -eq 0 ] && [ -n "$recovered_expose" ]; then
-        printf 'Reusing existing public exposure: %s\n' "$recovered_expose"
-        if ! run_playbook wait expose -e "ocpp_csms_expose=$recovered_expose" "$@"; then
-            printf 'CSMS install succeeded, but nginx exposure refresh failed.\n' >&2
-            status=1
-        fi
+    # The install play owns any existing WSS refresh; one observed playbook
+    # includes the complete operation under the effective-owner lock.
+    if [ -n "$recovered_expose" ]; then
+        set -- -e "ocpp_csms_recovered_expose=$recovered_expose" "$@"
     fi
-    return "$status"
+    export ANSIBLE_CALLBACKS_ENABLED=task_timing
+    ANSIBLE_CALLBACK_PLUGINS="$ROOT/ansible/callback_plugins${ANSIBLE_CALLBACK_PLUGINS:+:$ANSIBLE_CALLBACK_PLUGINS}"
+    export ANSIBLE_CALLBACK_PLUGINS
+    # The already-held owner lock must last as long as the controller.
+    export ANSIBLER_INHERITED_LOCK_FD=9
+    exec "$ROOT/bootstrap/run-timed-playbook.sh" "$ROOT/ansible/playbooks/$playbook.yml" -i localhost, -c local "$@"
 }
 
 dispatch() {
@@ -309,15 +249,15 @@ dispatch() {
     fi
     case "$mode" in
         mcp)
-            run_playbook exec mcp-read-registration \
+            run_playbook mcp-read-registration \
                 -e "{\"mcp_node\":\"$mcp_node\",\"mcp_revision\":\"$mcp_revision\",\"mcp_provider_sha256\":\"$mcp_digest\",\"mcp_apply\":$mcp_apply}" ;;
         diagnostics)
             if [ "$diagnostics_port_seen" -eq 1 ]; then
                 set -- -e "diag_requested_port=$diagnostics_port"
             fi
-            run_playbook exec private-diagnostics "$@" ;;
+            run_playbook private-diagnostics "$@" ;;
         uninstall)
-            run_playbook exec uninstall ;;
+            run_playbook uninstall ;;
         install|stage|expose)
             run_deployment "$@" ;;
     esac
@@ -334,13 +274,6 @@ main() {
     # Do not inherit a group-writable caller umask. Private state still uses
     # its own stricter umask. No owner lock or other mutation for rejected CLI.
     umask 022
-    case "$mode" in
-        install|stage|expose)
-            started_at=$(monotonic_ms) || started_at=
-            timing_file=
-            verified_ms=null
-            trap finish_deployment EXIT ;;
-    esac
     acquire_owner_lock
     dispatch "$@"
 }
