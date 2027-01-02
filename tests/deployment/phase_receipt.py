@@ -47,7 +47,52 @@ def summarize(records):
                   min(samples), max(samples))
 
 
-if __name__ == "__main__":
+BENCHMARK_LABELS = (
+    "clean-install", "unchanged-reinstall", "stage",
+    "same-schema-activation", "schema-advance",
+)
+
+
+def validate_benchmark_pairs(pairs):
+    """Require the original twenty successful timings, once each and in order."""
+    records = []
+    for pair, variants in (("1", ("before", "after")), ("2", ("after", "before"))):
+        expected = [(variant, pair, label) for variant in variants for label in BENCHMARK_LABELS]
+        rows = list(pairs[pair])
+        observed = [(r["variant"], r["trial"], r["label"]) for r in rows]
+        if observed != expected:
+            raise ValueError("missing, duplicated or misordered benchmark sample")
+        for row in rows:
+            total = row.get("total", {})
+            handoff = row["label"] in {
+                "clean-install", "same-schema-activation", "schema-advance",
+            }
+            if (row["status"] != 0 or total.get("exit_code") != 0
+                    or not row.get("plays")
+                    or type(total.get("elapsed_ms")) is not int
+                    or total["elapsed_ms"] < 0
+                    or (handoff and (type(total.get("handoff_ms")) is not int
+                                     or total["handoff_ms"] < 0))
+                    or (not handoff and total.get("handoff_ms") is not None)):
+                raise ValueError("invalid benchmark timing evidence")
+        records.extend(rows)
+    baselines = {r.get("baseline") for r in records}
+    if len(baselines) != 1 or None in baselines:
+        raise ValueError("benchmark baselines differ")
+    return records
+
+
+if __name__ == "__main__" and sys.argv[1] == "benchmark-summary":
+    if len(sys.argv) != 4:
+        raise SystemExit("Provide the two benchmark pair receipts")
+    pairs = {
+        pair: [json.loads(line) for line in Path(filename).read_text().splitlines()]
+        for pair, filename in zip(("1", "2"), sys.argv[2:], strict=True)
+    }
+    records = validate_benchmark_pairs(pairs)
+    print("Verified all 20 original benchmark samples")
+    summarize(records)
+elif __name__ == "__main__":
     path = Path(os.environ["CSMS_EVIDENCE"])
     if sys.argv[1] == "summary":
         summarize(map(json.loads, path.read_text().splitlines()))
