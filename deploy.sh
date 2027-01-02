@@ -235,6 +235,8 @@ run_deployment() {
     export ANSIBLE_CALLBACKS_ENABLED=task_timing
     ANSIBLE_CALLBACK_PLUGINS="$ROOT/ansible/callback_plugins${ANSIBLE_CALLBACK_PLUGINS:+:$ANSIBLE_CALLBACK_PLUGINS}"
     export ANSIBLE_CALLBACK_PLUGINS
+    # The already-held owner lock must last as long as the controller.
+    export ANSIBLER_INHERITED_LOCK_FD=9
     exec "$ROOT/bootstrap/run-timed-playbook.sh" "$ROOT/ansible/playbooks/$playbook.yml" -i localhost, -c local "$@"
 }
 

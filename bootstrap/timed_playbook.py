@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -63,10 +64,32 @@ def read_receipt(path: Path) -> dict[str, object]:
         return fallback
 
 
+def inherited_lock_fd(env: dict[str, str]) -> tuple[int, ...]:
+    """Keep only an explicitly inherited caller-owned regular lock descriptor.
+
+    The observer never opens or acquires a lock; the caller remains responsible
+    for the lock contract. Existing consumers without a lock pass no fd.
+    """
+    raw = env.pop("ANSIBLER_INHERITED_LOCK_FD", "")
+    if not raw:
+        return ()
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 9:
+        raise ValueError("invalid inherited lock descriptor")
+    fd = int(raw)
+    if fd < 3 or not os.get_inheritable(fd) or not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise ValueError("invalid inherited lock descriptor")
+    return (fd,)
+
+
 def run(args: list[str]) -> int:
     started = monotonic_ns()
     root = Path(__file__).resolve().parent
     env = dict(os.environ)
+    try:
+        lock_fd = inherited_lock_fd(env)
+    except (OSError, ValueError):
+        print("Ansibler: invalid inherited lock descriptor", file=sys.stderr)
+        return 2
     callback_dir = str(root / "callback_plugins")
     existing = env.get("ANSIBLE_CALLBACK_PLUGINS", "")
     env["ANSIBLE_CALLBACK_PLUGINS"] = (
@@ -99,7 +122,10 @@ def run(args: list[str]) -> int:
         # The only executable is the already shipped controller wrapper.
         # This observer neither selects playbooks nor adds new deployment authority.
         child = subprocess.Popen(
-            [str(root / "run-playbook.sh"), *args], env=env, start_new_session=True
+            [str(root / "run-playbook.sh"), *args],
+            env=env,
+            start_new_session=True,
+            pass_fds=lock_fd,
         )
         if received:
             forward(received, None)

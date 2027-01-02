@@ -21,6 +21,7 @@ def dispatch(owner_lock_env, tmp_path, copy_dispatcher):
     fake.write_text(
         f"#!{sys.executable}\n"
         "import fcntl, json, os, pathlib, signal, sys\n"
+        "assert os.fstat(9).st_ino == os.stat(os.environ['TEST_OWNER_LOCK']).st_ino\n"
         "with open(os.environ['TEST_OWNER_LOCK']) as stream:\n"
         "    try:\n"
         "        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
