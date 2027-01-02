@@ -52,7 +52,9 @@ def test_regular_deploy_provisions_unix_receiver_without_public_exposure():
         "not (ocpp_csms_stage_only | default(false) | bool)",
         "ocpp_csms_recovered_expose | default('') | length > 0",
     ]
-    assert refresh["vars"]["ocpp_csms_expose"] == "{{ ocpp_csms_recovered_expose }}"
+    assert read_yaml(ROOT / "ansible/playbooks/install.yml")[0]["vars"]["ocpp_csms_expose"] == (
+        "{{ ocpp_csms_recovered_expose | default('') }}"
+    )
     assert install.index(refresh) > install.index(receiver)
     assert any(role(t, "ocpp_expose") for t in public)
     assert any(role(t, "ocpp_diagnostics_receiver")

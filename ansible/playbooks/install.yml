@@ -2,6 +2,8 @@
 - name: Install OCPP CSMS
   hosts: all
   gather_facts: true
+  vars:
+    ocpp_csms_expose: "{{ ocpp_csms_recovered_expose | default('') }}"
   # Keep identity, distribution, Python, architecture, service/package managers
   # and interface facts; omit unrelated hardware/device inventories.
   gather_subset: ['!all', 'min', 'network']
@@ -173,8 +175,6 @@
     - name: Refresh persisted public OCPP CSMS exposure after successful installation
       ansible.builtin.include_role:
         name: ocpp_expose
-      vars:
-        ocpp_csms_expose: "{{ ocpp_csms_recovered_expose }}"
       when:
         - not (ocpp_csms_stage_only | default(false) | bool)
         - ocpp_csms_recovered_expose | default('') | length > 0
