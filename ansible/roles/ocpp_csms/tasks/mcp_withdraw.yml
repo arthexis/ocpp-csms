@@ -1,0 +1,41 @@
+---
+# The previously inspected manifest is the source of the recorded revision.
+# Preserve the same legacy path for execute and deployment declarations.
+- name: Select native withdrawal for the previous read-only registration
+  ansible.builtin.set_fact:
+    ocpp_csms_mcp_native_withdraw: >-
+      {{ (ocpp_csms_remote_provider_available | default(false) | bool)
+         and (ocpp_csms_mcp_existing.stat.exists | default(false))
+         and ('deployment' not in (ocpp_csms_mcp_previous.content | b64decode | from_json))
+         and ('--enable-execute' not in (ocpp_csms_mcp_previous.content | b64decode | from_json).argv) }}
+
+- name: Withdraw exact read-only registration through GWay Remote
+  become: true
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -B
+      - /usr/local/bin/gway-remote
+      - provider
+      - unregister
+      - ocpp
+      - "{{ (ocpp_csms_mcp_previous.content | b64decode | from_json).revision }}"
+      - -j
+  register: ocpp_csms_remote_withdrawal
+  changed_when: >-
+    ocpp_csms_remote_withdrawal.rc == 0
+    and ((ocpp_csms_remote_withdrawal.stdout | from_json).changed | bool)
+  failed_when: >-
+    ocpp_csms_remote_withdrawal.rc != 0
+    or ((ocpp_csms_remote_withdrawal.stdout | from_json).registered | bool)
+  when: ocpp_csms_mcp_native_withdraw | bool
+
+- name: Withdraw existing CSMS manifest for unchanged compatibility profiles
+  become: true
+  ansible.builtin.file:
+    path: "{{ ocpp_csms_mcp_manifest_path }}"
+    state: absent
+  when:
+    - ocpp_csms_mcp_existing.stat.exists | default(false)
+    - not (ocpp_csms_mcp_native_withdraw | bool)

@@ -45,7 +45,38 @@
     mode: "0755"
   when: not (ocpp_csms_mcp_registry.stat.exists | default(false))
 
-- name: Publish CSMS manifest atomically
+- name: Render declaration of the verified active read-only provider
+  ansible.builtin.command:
+    argv:
+      - "{{ ocpp_csms_release_venv }}/bin/python"
+      - -m
+      - ocpp_csms.mcp_manifest
+      - render-registration
+      - --executable
+      - "{{ ocpp_csms_mcp_release_command }}"
+      - --revision
+      - "{{ ocpp_csms_release_full_revision }}"
+      - --data-dir
+      - "{{ ocpp_csms_service_data_dir }}"
+  register: ocpp_csms_provider_declaration
+  changed_when: false
+  when: ocpp_csms_mcp_native_read | bool
+
+- name: Register read-only CSMS through the installed GWay Remote lifecycle
+  become: true
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/local/bin/gway-remote, provider, register, '-', -j]
+    stdin: "{{ ocpp_csms_provider_declaration.stdout | string }}"
+  register: ocpp_csms_remote_registration
+  changed_when: >-
+    ocpp_csms_remote_registration.rc == 0
+    and ((ocpp_csms_remote_registration.stdout | from_json).changed | bool)
+  failed_when: >-
+    ocpp_csms_remote_registration.rc != 0
+    or not ((ocpp_csms_remote_registration.stdout | from_json).registered | bool)
+  when: ocpp_csms_mcp_native_read | bool
+
+- name: Publish CSMS manifest atomically for unchanged compatibility profiles
   become: true
   ansible.builtin.copy:
     content: "{{ ocpp_csms_mcp_candidate.stdout }}\n"
@@ -54,3 +85,4 @@
     group: root
     mode: "0644"
     unsafe_writes: false
+  when: not (ocpp_csms_mcp_native_read | bool)

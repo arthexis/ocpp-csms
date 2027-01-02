@@ -1,0 +1,38 @@
+---
+# No separate approval or runtime dependency: use the native lifecycle when
+# the already installed system CLI exposes it. Preserve the legacy backend
+# on other deployment accounts and older/uninstalled GWay Remote.
+- name: Inspect installed GWay Remote CLI without following links
+  become: true
+  ansible.builtin.stat:
+    path: /usr/local/bin/gway-remote
+    follow: false
+  register: ocpp_csms_remote_cli
+  when: ocpp_csms_service_user == 'arthe'
+
+- name: Require trusted system CLI before asking its capabilities
+  ansible.builtin.assert:
+    that:
+      - ocpp_csms_remote_cli.stat.isreg | default(false)
+      - not (ocpp_csms_remote_cli.stat.islnk | default(true))
+      - ocpp_csms_remote_cli.stat.uid == 0
+      - not (ocpp_csms_remote_cli.stat.wgrp | default(true))
+      - not (ocpp_csms_remote_cli.stat.woth | default(true))
+  when: ocpp_csms_remote_cli.stat.exists | default(false)
+
+- name: Read supported provider lifecycle operations from existing CLI
+  ansible.builtin.command:
+    argv: [/usr/bin/python3, -I, -B, /usr/local/bin/gway-remote, provider, --help]
+  register: ocpp_csms_remote_provider_help
+  changed_when: false
+  failed_when: ocpp_csms_remote_provider_help.rc not in [0, 2]
+  check_mode: false
+  when: ocpp_csms_remote_cli.stat.exists | default(false)
+
+- name: Select available native provider lifecycle
+  ansible.builtin.set_fact:
+    ocpp_csms_remote_provider_available: >-
+      {{ ocpp_csms_service_user == 'arthe'
+         and (ocpp_csms_remote_provider_help.rc | default(2)) == 0
+         and (ocpp_csms_remote_provider_help.stdout | default('')) is search('(?m)^\\s+register\\s+')
+         and (ocpp_csms_remote_provider_help.stdout | default('')) is search('(?m)^\\s+unregister\\s+') }}

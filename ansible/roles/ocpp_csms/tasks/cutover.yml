@@ -151,10 +151,7 @@
   when: ocpp_csms_activation_required | bool
   block:
     - name: Withdraw existing provider before switching writer
-      become: true
-      ansible.builtin.file:
-        path: "{{ ocpp_csms_mcp_manifest_path }}"
-        state: absent
+      ansible.builtin.include_tasks: mcp_withdraw.yml
       when: ocpp_csms_mcp_existing.stat.exists | default(false)
 
     - name: Recheck absence of retired Discover services immediately before writer handoff
