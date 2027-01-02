@@ -365,11 +365,23 @@ jobs:
 
 
   discover_systemd:
-    name: Discover real systemd and Ansible isolated lifecycle
+    name: ${{ matrix.name }}
     timeout-minutes: 25
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
+    # Each lab owns its runner, including its network namespaces, package
+    # installation and systemd state. Keep the aggregate gate on all cases.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lab: dhcp
+            name: Discover cold DHCP proof and rollback
+          - lab: wired
+            name: Discover wired simulator
+          - lab: lifecycle
+            name: Discover real systemd and Ansible isolated lifecycle
 
     steps:
       - name: Check out complete history
@@ -386,10 +398,12 @@ jobs:
           sudo apt-get install -y ansible-core python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping iputils-ping gcc openssl
 
       - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
+        if: matrix.lab == 'dhcp'
         shell: bash
         run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/deployment/discover_dhcp_zero_state.sh
 
       - name: Verify wired Discover with the pinned OCPP simulator
+        if: matrix.lab == 'wired'
         shell: bash
         env:
           SIMULATOR_REVISION: eecf3e08306b27a73643d87d0a727c164ded7826
@@ -413,6 +427,7 @@ jobs:
           sudo env PYTHONPATH="$PWD/src" "$lab/venv/bin/python" scripts/wired_discover_lab.py
 
       - name: Run real Ansible/systemd fixture on isolated dummy ocppci0
+        if: matrix.lab == 'lifecycle'
         shell: bash
         run: bash tests/deployment/discover_systemd_lifecycle.sh
 
