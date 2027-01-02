@@ -22,7 +22,6 @@ from ocpp_csms.evidence.store import EventStore
 from ocpp_csms.tls_listener import TLSListener
 from ocpp_csms.transactions.archive import TransactionArchive
 from ocpp_csms.transactions.query import TransactionQuery
-from ocpp_discover.first_contact import _session_proven
 
 
 def _status_args(tmp_path: Path) -> SimpleNamespace:
@@ -113,29 +112,6 @@ def test_current_schema_v8_matches_composition_excluding_legacy_v5_v6(tmp_path):
             assert "transaction_recoveries" not in names
             assert {"transaction_summary", "transaction_boundaries",
                     "start_identities", "transaction_allocator"} <= names
-
-
-def test_discover_legacy_schema_without_session_tables_denies_proof(tmp_path):
-    schema.create_current_schema(tmp_path)
-    assert not _session_proven(tmp_path, "cp-1", "192.0.2.10", {41000}, 0)
-    assert not _session_proven(tmp_path, "cp-1", "192.0.2.10", set(), 0)
-
-
-def test_discover_proof_requires_exact_unique_session_and_new_inbound_event(tmp_path):
-    store = EventStore(tmp_path)
-    assert not _session_proven(tmp_path, "cp-1", "192.0.2.10", {41000}, 0)
-    store.record_session("session-1", "cp-1", "192.0.2.10", 41000)
-    assert not _session_proven(tmp_path, "cp-1", "192.0.2.10", {41000}, 0)
-    store.record_ocpp("cp-1", "Heartbeat", {}, direction="in",
-                      session_id="session-1")
-    assert _session_proven(tmp_path, "cp-1", "192.0.2.10", {41000}, 0)
-    assert not _session_proven(tmp_path, "cp-1", "192.0.2.11", {41000}, 0)
-    with closing(sqlite3.connect(store.path)) as db:
-        watermark = db.execute("SELECT MAX(id) FROM events").fetchone()[0]
-    assert not _session_proven(tmp_path, "cp-1", "192.0.2.10",
-                               {41000}, watermark)
-    store.record_session("session-2", "cp-1", "192.0.2.10", 41000)
-    assert not _session_proven(tmp_path, "cp-1", "192.0.2.10", {41000}, 0)
 
 
 @pytest.mark.asyncio

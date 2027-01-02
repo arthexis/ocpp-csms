@@ -1,4 +1,4 @@
-"""CSMS is unconditional and no longer provisions Discover."""
+"""CSMS installation and private diagnostics configuration."""
 from tests.ansible_contract import action, conditions, one_task, read_yaml, role
 from tests.support import REPO_ROOT
 
@@ -14,10 +14,3 @@ def test_deploy_detects_configured_interface_without_charger_activity_probe():
 
 def test_csms_role_is_unconditional():
     assert not conditions(one_task(TASKS, lambda t: role(t, "ocpp_csms")))
-
-
-def test_install_has_no_discover_provisioning():
-    source = PLAYBOOK.read_text()
-    assert "ocpp_discover" not in source
-    assert "ocpp-discover" not in source
-    assert "ocpp_eth0.stat.exists" in source  # private diagnostics only

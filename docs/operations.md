@@ -16,7 +16,7 @@ Operational procedures for the installed OCPP 1.6J CSMS. **Inspect actual CLI he
 | --- | --- |
 | Install, enroll, configure WSS or upgrade | [Installation and commissioning](installation.md) |
 | Check a charger, inspect events, RFID, reports or operate a charger | [Everyday operation](commands.md) |
-| Charger cannot connect through a fixed plaintext endpoint | [Discover](discover.md) |
+| Charger cannot connect through a fixed plaintext endpoint | [Installation and commissioning](installation.md) |
 | Request or retrieve a diagnostic archive | [Diagnostic uploads](diagnostics.md) |
 | Archive, reset verified test evidence or undo a reset | [Data maintenance and recovery](recovery.md) |
 | Understand schema and storage ownership | [Architecture](architecture.md) |
@@ -36,7 +36,7 @@ ocpp-csms faults -n 5
 
 | Symptom | First action | Do not assume |
 | --- | --- | --- |
-| Charger disconnected | Check service, last events, cable and network; see [Discover](discover.md) | Restart repairs the charger |
+| Charger disconnected | Check service, last events, cable and network; see [Installation and commissioning](installation.md) | Restart repairs the charger |
 | Charging appears stuck | Inspect transaction and connector evidence; use reconcile | Missing StopTransaction means a physical stop |
 | Report appears stale | Check CSMS evidence and downstream source cursor; see [export](export-cursor-contract.md) | Reset or restore is safe |
 | Diagnostics accepted but no file | Follow [upload verification](diagnostics.md) | TLS trust or upload success |

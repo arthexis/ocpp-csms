@@ -71,22 +71,11 @@ jobs:
         run: echo "Only documentation files changed; full CI is not required."
 
   test:
-    name: ${{ matrix.platform }} / ${{ matrix.suite }}
+    name: Debian 12 / Python 3.11 / CSMS tests
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04-arm
-    strategy:
-      fail-fast: false
-      matrix:
-        platform:
-          - Debian 12 / Python 3.11
-        suite:
-          - CSMS tests
-          - Discover tests
-        include:
-          - platform: Debian 12 / Python 3.11
-            image: python:3.11-bookworm
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -96,8 +85,7 @@ jobs:
       - name: Acquire official Python image anonymously and run unchanged suite
         shell: bash
         env:
-          IMAGE: ${{ matrix.image }}
-          SUITE: ${{ matrix.suite }}
+          IMAGE: python:3.11-bookworm
         run: |
           set -euo pipefail
           export DOCKER_CONFIG="$(mktemp -d)"
@@ -107,34 +95,20 @@ jobs:
           image="$(docker image inspect --format '{{index .RepoDigests 0}}' "docker.io/library/$IMAGE")"
           [[ "$image" == python@sha256:* || "$image" == docker.io/library/python@sha256:* ]]
           docker run --pull=never --rm --volume "$PWD:/workspace/ocpp-csms" --workdir /workspace/ocpp-csms \
-            --env SUITE --env CI=true "$image" bash -ec '
+            --env CI=true "$image" bash -ec '
               python -m pip install -e ".[dev]"
-              case "$SUITE" in
-                "CSMS tests")
-                  ocpp-csms --help >/dev/null
-                  ocpp-discover --help >/dev/null
-                  # Match Debian 12 field Ansible; execute actual role argv roundtrip.
-                  python -m pip install ansible-core==2.14.18
-                  timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ocpp_discover --ignore=tests/ansible
-                  ;;
-                "Discover tests")
-                  timeout --signal=TERM --kill-after=10s 300s python -m pytest -vv tests/ocpp_discover
-                  ;;
-                *) exit 2 ;;
-              esac
+              ocpp-csms --help >/dev/null
+              # Match Debian 12 field Ansible; execute actual role argv roundtrip.
+              python -m pip install ansible-core==2.14.18
+              timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ansible
             '
 
   ubuntu:
-    name: Ubuntu 24.04 / Python 3.12 / ${{ matrix.suite }}
+    name: Ubuntu 24.04 / Python 3.12 / CSMS tests
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [CSMS tests, Discover tests]
-
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -148,22 +122,13 @@ jobs:
         run: python -m pip install -e ".[dev]"
 
       - name: Installed command smoke
-        if: matrix.suite == 'CSMS tests'
         run: |
           ocpp-csms --help >/dev/null
-          ocpp-discover --help >/dev/null
 
       - name: CSMS tests
-        if: matrix.suite == 'CSMS tests'
-        run: timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ocpp_discover --ignore=tests/ansible
-
-      - name: Discover tests
-        if: matrix.suite == 'Discover tests'
-        run: timeout --signal=TERM --kill-after=10s 300s python -m pytest -vv tests/ocpp_discover
-
+        run: timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ansible
 
       - name: Pair a real synthetic charge with the pinned Blood reader
-        if: matrix.suite == 'CSMS tests'
         run: |
           set -euo pipefail
           work="$(mktemp -d)"
@@ -364,70 +329,6 @@ jobs:
         run: sudo journalctl -u ocpp-csms.service --no-pager -n 100 || true
 
 
-  discover_systemd:
-    name: ${{ matrix.name }}
-    timeout-minutes: 25
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: ubuntu-24.04
-    # Each lab owns its runner, including its network namespaces, package
-    # installation and systemd state. Keep the aggregate gate on all cases.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - lab: wired
-            name: Discover wired simulator
-          - lab: lifecycle
-            name: CSMS-only installation and legacy Discover preservation
-
-    steps:
-      - name: Check out complete history
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install disposable runner prerequisites
-        run: |
-          set -euo pipefail
-          test "$GITHUB_ACTIONS" = true
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          sudo apt-get update
-          sudo apt-get install -y ansible-core python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump iputils-arping iputils-ping gcc openssl
-
-      - name: Verify wired Discover with the pinned OCPP simulator
-        if: matrix.lab == 'wired'
-        shell: bash
-        env:
-          SIMULATOR_REVISION: eecf3e08306b27a73643d87d0a727c164ded7826
-        run: |
-          set -euo pipefail
-          lab=$(mktemp -d)
-          trap 'rm -rf "$lab"' EXIT
-          git init --quiet "$lab/simulator"
-          git -C "$lab/simulator" fetch --quiet --depth=1 https://github.com/arthexis/ocpp-simulator.git "$SIMULATOR_REVISION"
-          git -C "$lab/simulator" checkout --quiet --detach FETCH_HEAD
-          test "$(git -C "$lab/simulator" rev-parse HEAD)" = "$SIMULATOR_REVISION"
-          python3 -m venv "$lab/venv"
-          "$lab/venv/bin/pip" install --no-deps \
-            setuptools==80.9.0 wheel==0.45.1 ocpp==0.26.0 websockets==13.1 \
-            jsonschema==4.23.0 attrs==25.3.0 jsonschema-specifications==2025.4.1 \
-            referencing==0.36.2 rpds-py==0.24.0 typing-extensions==4.13.2
-          "$lab/venv/bin/pip" install --no-build-isolation --no-deps . "$lab/simulator"
-          "$lab/venv/bin/pip" check
-          echo "Simulator source $SIMULATOR_REVISION"
-          "$lab/venv/bin/python" -c 'from importlib.metadata import version; print("ocpp-simulator", version("ocpp-simulator"))'
-          sudo env PYTHONPATH="$PWD/src" "$lab/venv/bin/python" scripts/wired_discover_lab.py
-
-      - name: Verify CSMS-only install and legacy preservation
-        if: matrix.lab == 'lifecycle'
-        shell: bash
-        run: bash tests/deployment/discover_systemd_lifecycle.sh
-
-      - name: Inspect isolated service logs on failure
-        if: failure()
-        run: sudo journalctl -u ocpp-csms.service -u ocpp-discover.service --no-pager -n 120 || true
-
   ci:
     name: CI
     needs:
@@ -439,7 +340,6 @@ jobs:
       - ansible_integration
       - deployment_benchmark
       - ansible_schema_advance
-      - discover_systemd
     if: always()
     runs-on: ubuntu-latest
 
@@ -456,7 +356,6 @@ jobs:
           ANSIBLE_INTEGRATION_RESULT: ${{ needs.ansible_integration.result }}
           BENCHMARK_RESULT: ${{ needs.deployment_benchmark.result }}
           ANSIBLE_SCHEMA_ADVANCE_RESULT: ${{ needs.ansible_schema_advance.result }}
-          DISCOVER_SYSTEMD_RESULT: ${{ needs.discover_systemd.result }}
         run: |
           set -euo pipefail
 
@@ -492,11 +391,6 @@ jobs:
 
           if [[ "$ANSIBLE_SCHEMA_ADVANCE_RESULT" != "success" ]]; then
             echo "Schema isolation and downgrade protection did not succeed: $ANSIBLE_SCHEMA_ADVANCE_RESULT"
-            exit 1
-          fi
-
-          if [[ "$DISCOVER_SYSTEMD_RESULT" != "success" ]]; then
-            echo "Isolated Discover systemd lifecycle failed: $DISCOVER_SYSTEMD_RESULT"
             exit 1
           fi
 

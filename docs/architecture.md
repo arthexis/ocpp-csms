@@ -33,17 +33,11 @@ The listener uses plain `ws://` on `0.0.0.0:9000`. Configure network reachabilit
 
 Operator control uses the active service `<data-dir>/control.sock`, a Unix-domain socket, rather than a second TCP control service.
 
-Discover inherits the schema-selected `ocpp_csms_service_data_dir` as
-`ocpp_discover_data_dir` from Ansible; it does not fall back to the
-parent storage root. Before installing Discover integration and again on
-Discover startup (`ExecStartPre`), a **read-only** storage contract
-verifies the running CSMS `MainPID`, its unique `serve --data-dir`,
-matching resolved directory, existing readable SQLite database, positive
-schema version and required `events`, `discovery_sessions` and
-`discovery_event_sessions` tables. Failure prevents new Discover startup
-work, notifies the operator, and is not permission to discard durable
-receipts or unrelated firewall state. An active service indicator alone
-does not establish field connectivity or physical charger health.
+Network commissioning is a separate operator responsibility. The CSMS
+installer does not configure or remove legacy Discover state. Upgrade requires
+manual retirement of old Discover units because the package no longer includes
+their runtime. Existing session-link evidence remains part of the SQLite
+contract.
 
 ## Data and evidence
 
@@ -63,7 +57,7 @@ service's `--data-dir` for the actual active version):
 A prepared `schemas/<version>` candidate is not active merely because
 it exists. The actual CSMS writer/installed unit establish the active
 directory. Do not seek or create the running SQLite database directly under
-the root to repair Discover; a mismatched service path must fail closed.
+the root; a mismatched service path must fail closed.
 
 SQLite is authoritative for transaction identities, received OCPP evidence, transaction state, and reporting queries. Start retries retain their SQLite transaction identity while each received OCPP frame remains distinct evidence. Stop and meter evidence is retained even when its transaction is unknown; a later stop does not rewrite previously exported events. JSON transaction archives are optional diagnostics, not a fallback authority for transaction queries or exports. Export consumers advance using the SQLite-backed event cursor and may replay pages safely. In `ocpp-csms/export/v1`, `after` is an exclusive event ID, `next` is the last event ID returned (or `after` for an empty page), and `more` indicates whether additional events are available. Each page includes events and their normalized meter samples, snapshots of transactions touched by those events, and status read from one SQLite snapshot. Readers should persist the cursor only after successfully processing a page; repeating a page does not change its event identities.
 
@@ -78,7 +72,6 @@ Ansible uses immutable releases with stable commands:
 ~/.local/share/ocpp-csms/current
 ~/.local/share/ocpp-csms/previous
 /usr/local/bin/ocpp-csms
-/usr/local/bin/ocpp-discover
 ```
 
 Shared appliance state/integration:
@@ -86,10 +79,4 @@ Shared appliance state/integration:
 ```text
 ~/ocpp-csms-data/
 /etc/systemd/system/ocpp-csms.service
-/etc/systemd/system/ocpp-discover.service
-/etc/systemd/system/ocpp-discover-restore.service
-/etc/ocpp-discover/lifecycle-mode
-/etc/ocpp-discover/nftables.conf
-/var/lib/ocpp-discover/discovered.json
-/run/ocpp-discover/
 ```

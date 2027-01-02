@@ -81,17 +81,14 @@
            <= (ocpp_csms_preflight_candidate_schema.stdout | int)
     fail_msg: Schema downgrade rejected against authoritative live CSMS storage.
 
-# Compatibility-only during the manual retirement window. Never configure,
-# stop, disable or remove legacy units.
-- name: Inspect legacy finite operations before package or release mutations
+# Older units invoke the retired package through the active release.
+# A source upgrade must not strand them; retirement is manual, never Ansible.
+- name: Require manual retirement of legacy Discover services
   ansible.builtin.command:
     argv: [systemctl, show, "{{ item }}", -p, LoadState, -p, ActiveState]
-  loop: [ocpp-discover.service, ocpp-discover-restore.service]
+  loop: [ocpp-discover.service, ocpp-discover-restore.service, ocpp-discover-dhcp.service]
   register: ocpp_csms_legacy_discover
   changed_when: false
   failed_when: >-
-    ('ActiveState=inactive' not in ocpp_csms_legacy_discover.stdout_lines
-     and 'ActiveState=failed' not in ocpp_csms_legacy_discover.stdout_lines)
-    or ('LoadState=not-found' not in ocpp_csms_legacy_discover.stdout_lines
-        and (ocpp_csms_legacy_discover.rc != 0
-             or 'LoadState=loaded' not in ocpp_csms_legacy_discover.stdout_lines))
+    'LoadState=not-found' not in ocpp_csms_legacy_discover.stdout_lines
+    or 'ActiveState=inactive' not in ocpp_csms_legacy_discover.stdout_lines

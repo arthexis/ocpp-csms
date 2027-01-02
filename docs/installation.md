@@ -25,7 +25,7 @@ listens on `0.0.0.0:9000` by default. Since 0.2.0 the installer does not provisi
 A normal install refreshes public WSS only from `/etc/ocpp-csms/exposure.toml`.
 If the file is missing, verify the intended site and certificate ownership,
 then run `./deploy.sh --expose HOSTNAME` explicitly to restore the record.
-Verify existing Discover-dependent connectivity before upgrading older appliances. Retire legacy units manually after confirming direct OCPP connectivity; do not use deployment as a network cleanup operation. Retain historical dependency trees referenced by
+Verify existing Discover-dependent connectivity before upgrading older appliances. Retire legacy units manually after confirming direct OCPP connectivity; 0.2.0 no longer includes their runtime and refuses to upgrade a host with old units. Do not use deployment as a network cleanup operation. Retain historical dependency trees referenced by
 releases or processes and any whose ownership cannot be verified.
 
 The deployment wrapper validates its own options before preparing the owner

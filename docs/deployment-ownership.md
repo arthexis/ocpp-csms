@@ -7,7 +7,7 @@ changes no field network configuration, ownership, service, or release.
 | Resource | Current owner | Decision |
 | --- | --- | --- |
 | Dedicated charger DNS pin, local SNTP responder, egress allowlist | CSMS `charger-network.yml`, `ocpp-charger-dns.service`, `ocpp-charger-ntp.service`, `inet ocpp_charger_egress` | Keep separate from ordinary install and Discover. Node 002/005 policies stay unchanged. |
-| Discovery redirect and optional DHCP | Discover lifecycle, `ip ocpp_field_redirect`, optional dedicated DHCP unit | Keep with Discover because its restore/check and writer readiness gates are coupled. Do not move or remove unmarked compatibility paths under this change. |
+| Discovery redirect and optional DHCP | Discover lifecycle, `ip ocpp_field_redirect`, optional dedicated DHCP unit | Legacy only; operator-owned manual retirement before an affected node is upgraded. Do not move or remove unmarked compatibility paths under this change. |
 | Uplink NetworkManager and host-management firewall | GWay Remote `nm_uplink`; existing host-security service and `inet host_security` | No competing tables or shared-rule ownership. GWay Remote may eventually coordinate infrastructure, not overwrite charger rules. |
 | Offline recovery/bundle provenance | GWay Box | Stage and verify pinned offline artifacts; CSMS remains owner of release validation, storage schema and writer/Reports handoff. |
 

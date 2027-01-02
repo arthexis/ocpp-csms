@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ocpp-csms"
 version = "0.2.0"
-description = "A small Python OCPP CSMS with a companion network discovery service"
+description = "A small Python OCPP CSMS"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -25,7 +25,6 @@ dev = [
 [project.scripts]
 ocpp-csms = "ocpp_csms.cli:main"
 ocpp-csms-mcp = "ocpp_csms.mcp_provider:main"
-ocpp-discover = "ocpp_discover.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

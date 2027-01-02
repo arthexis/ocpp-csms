@@ -4,7 +4,6 @@ from tests.support import REPO_ROOT
 
 ROLE = REPO_ROOT / "ansible/roles/ocpp_csms"
 WRITER = "{{ ocpp_csms_service_name }}"
-DISCOVER = "ocpp-discover.service"
 
 
 def _tasks(file):
@@ -54,21 +53,6 @@ def test_any_candidate_writer_start_blocks_automatic_rollback():
     assert "when" not in marker
     assert body.index(marker) < task_index(body, _service(WRITER, "started"))
     assert "not (ocpp_csms_candidate_writer_may_have_started" in str(action(rescue[0], "assert")["that"])
-
-
-def test_discover_quiescence_before_writer_handoff():
-    body = _activation()["block"]
-    stop_writer = task_index(body, _service(WRITER, "stopped"))
-    check = one_task(body, lambda t: t.get("register") == "ocpp_csms_discover_idle")
-    assert body.index(check) < stop_writer
-    assert set(check["loop"]) == {DISCOVER, "ocpp-discover-restore.service"}
-    assert "ActiveState=inactive" in check["failed_when"]
-
-
-def test_recovery_never_launches_commissioning():
-    rescue = _activation()["rescue"]
-    assert task_index(rescue, _service(WRITER, "started")) > 0
-    assert not any(_service(DISCOVER, "started")(task) for task in rescue)
 
 
 def test_prepared_candidate_is_not_live_storage_authority():

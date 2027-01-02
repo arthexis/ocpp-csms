@@ -23,8 +23,7 @@ The main test boundaries are:
 
 ```bash
 python -m pytest --collect-only -q tests
-python -m pytest tests --ignore=tests/ocpp_discover --ignore=tests/ansible
-python -m pytest tests/ocpp_discover
+python -m pytest tests --ignore=tests/ansible
 ```
 
 Required PR CI runs those suites on the deployed runtime families:
@@ -43,9 +42,7 @@ Tests cover current behavior, request validation, safety constraints, and machin
 
 Select tests by behavior rather than the issue or implementation stage that
 introduced them. The root `tests/conftest.py` supplies shared fixtures;
-CLI, control and Discover retain their own scoped fixtures. Use
-`tests/ocpp_discover/helpers.py` for independent synthetic redirect receipts
-and `tests/support.py` for repository paths.
+CLI and control retain their own scoped fixtures. Use `tests/support.py` for repository paths.
 
 | Suite | Responsibility |
 | --- | --- |
@@ -54,20 +51,17 @@ and `tests/support.py` for repository paths.
 | `tests/evidence`, `tests/storage`, `tests/transactions` | SQLite authority and lifecycle |
 | `tests/status`, `tests/energy`, `tests/export`, `tests/reports` | Read models and integration contracts |
 | `tests/mcp`, `tests/contracts` | Provider, packaging and compatibility |
-| `tests/ocpp_discover` | Isolated network adaptation |
 | `tests/deployment` | Installer, release and cross-service contracts |
 
 Run Python tests against disposable paths only. The deployment shell scripts
 in `tests/deployment` require the disposable CI runner; do not run those
-scripts on an installed field appliance. Protected CI retains separate
-CSMS and Discover suites and the installer/systemd integration gates.
+scripts on an installed field appliance. Protected CI retains the CSMS suite on both platforms and installer/systemd integration gates.
 
 ## Source layout
 
 ```text
 src/
   ocpp_csms/          OCPP server, evidence, transactions and control
-  ocpp_discover/      on-demand commissioning and boot recovery
 
 ansible/              canonical appliance convergence
 deploy.sh              canonical deployment wrapper
@@ -81,7 +75,7 @@ Preserve installed CLI grammar, exit status and machine-readable contracts, not 
 
 Keep import facades (`cli.parser`, `contracts`, `control`), object identity and supported patch seams, including `control.os`. The current schema must not retain inferred transaction recovery tables; preserve exact DDL and verify equivalence when cleaning obsolete constants. JSON archives are optional start projections and reset/backup evidence, not a second allocator. Meter and stop evidence is stored only through SQLite. Do not remove a compatibility method simply because its current callers are tests.
 
-Before deleting private code, inspect static references, dynamic imports, subprocess snippets, console scripts, Ansible, tests and downstream repositories. Unknown external use is not negative proof. For test relocation preserve collected test IDs (apart from explicit path moves), assertions, fixture scopes, parametrization and pass/skip totals. Keep schema, export, TLS/auth, transaction identity, orphan/late evidence, Discover authorization and rollback regression coverage. Read-only reconciliation is distinct from retired inferred transaction recovery.
+Before deleting private code, inspect static references, dynamic imports, subprocess snippets, console scripts, Ansible, tests and downstream repositories. Unknown external use is not negative proof. For test relocation preserve collected test IDs (apart from explicit path moves), assertions, fixture scopes, parametrization and pass/skip totals. Keep schema, export, TLS/auth, transaction identity, orphan/late evidence, session evidence, authorization and rollback regression coverage. Read-only reconciliation is distinct from retired inferred transaction recovery.
 
 Use disposable databases and isolated network fixtures; never run tests against field storage or a live charger. CI systemd/Ansible tests exercise the actual roles on a disposable runner with a dummy interface; passing them is not physical charger acceptance.
 
@@ -91,7 +85,3 @@ Use disposable databases and isolated network fixtures; never run tests against 
 - Check paths, systemd names, and schema constants against the source and deployment playbooks.
 - Render Markdown to catch escaped fences and broken links.
 - Keep environment-specific credentials, hostnames, and private operational details out of the repo.
-
-See [Discover isolated laboratory reference](discover-maintainer.md) for
-optional isolated synthetic tests. Those procedures are not
-field recovery instructions.

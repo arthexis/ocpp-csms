@@ -33,22 +33,15 @@
             (ocpp_csms_candidate_service_state.stat.checksum | default('candidate-missing')))
       }}
 
-- name: Check Discover one-shot activity before any release convergence
+- name: Recheck absence of retired Discover services before release convergence
   ansible.builtin.command:
-    argv: [systemctl, show, "{{ item }}", -p, Type, -p, ActiveState]
-  loop:
-    - ocpp-discover.service
-    - ocpp-discover-restore.service
+    argv: [systemctl, show, "{{ item }}", -p, LoadState, -p, ActiveState]
+  loop: [ocpp-discover.service, ocpp-discover-restore.service, ocpp-discover-dhcp.service]
   register: ocpp_csms_discover_oneshots
   changed_when: false
-  failed_when: false
-
-- name: Refuse deployment during explicitly requested Discover work
-  ansible.builtin.assert:
-    that:
-      - "'Type=oneshot' not in item.stdout or ('ActiveState=inactive' in item.stdout or 'ActiveState=failed' in item.stdout)"
-    fail_msg: Wait for the bounded Discover operation to finish before deploying.
-  loop: "{{ ocpp_csms_discover_oneshots.results }}"
+  failed_when: >-
+    'LoadState=not-found' not in ocpp_csms_discover_oneshots.stdout_lines
+    or 'ActiveState=inactive' not in ocpp_csms_discover_oneshots.stdout_lines
 
 - name: Preserve previous live systemd unit
   become: true
@@ -69,7 +62,7 @@
     - ocpp_csms_activation_required | bool
     - not (ocpp_csms_live_service_state.stat.exists | default(false))
 
-# Fail before provider withdrawal or Discover quiescence. The selected paths
+# Fail before provider withdrawal or release convergence. The selected paths
 # and their inode identities are checked again under the final writer lock.
 - name: Verify prepared storage handoff contract before interruption
   ansible.builtin.assert:
@@ -164,13 +157,15 @@
         state: absent
       when: ocpp_csms_mcp_existing.stat.exists | default(false)
 
-    - name: Recheck both finite Discover jobs immediately before writer handoff
+    - name: Recheck absence of retired Discover services immediately before writer handoff
       ansible.builtin.command:
-        argv: [systemctl, show, "{{ item }}", -p, ActiveState]
-      loop: [ocpp-discover.service, ocpp-discover-restore.service]
+        argv: [systemctl, show, "{{ item }}", -p, LoadState, -p, ActiveState]
+      loop: [ocpp-discover.service, ocpp-discover-restore.service, ocpp-discover-dhcp.service]
       register: ocpp_csms_discover_idle
       changed_when: false
-      failed_when: ocpp_csms_discover_idle.stdout | trim not in ['ActiveState=inactive', 'ActiveState=failed']
+      failed_when: >-
+        'LoadState=not-found' not in ocpp_csms_discover_idle.stdout_lines
+        or 'ActiveState=inactive' not in ocpp_csms_discover_idle.stdout_lines
 
     - name: Start critical handoff timer
       ansible.builtin.command:

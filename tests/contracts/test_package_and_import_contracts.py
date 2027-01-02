@@ -32,7 +32,6 @@ import pytest
     ("ocpp_csms.firmware_preflight", ("preflight", "validate_location")),
     ("ocpp_csms.diagnostic_upload", ("prepare", "record_response", "inspect_file")),
     ("ocpp_csms.diagnose_receiver", ("main", "Handler")),
-    ("ocpp_discover.service", ("_validate",)),
     ("ocpp_csms.install_cutover", ("connection_markers", "wait_for_reconnect")),
 ])
 def test_existing_module_symbols_are_importable(module, symbols):
@@ -45,15 +44,12 @@ def test_cross_module_aliases_and_private_patch_seams(monkeypatch):
     from ocpp_csms import energy_query, export_contract, firmware_preflight
     from ocpp_csms import status, status_contract
     from ocpp_csms.cli import inspection
-    from ocpp_discover import service
-    from ocpp_csms import install_cutover
 
     assert status_contract.ChargerStatus is status.ChargerStatus
     assert status_contract.ConnectorStatus is status.ConnectorStatus
     assert export_contract._entry_sample is energy_query._entry_sample
     assert firmware_preflight._features is inspection._features
     assert firmware_preflight._reconciliation is inspection._reconciliation
-    assert service.connection_markers is install_cutover.connection_markers
 
     sentinel = object()
     monkeypatch.setattr(export_contract, "_entry_sample", sentinel)
@@ -108,14 +104,14 @@ def test_offline_cli_export_entrypoint(tmp_path, monkeypatch, capsys):
 
 
 def test_installed_distribution_entrypoints():
-    """Editable installs must retain both published script entrypoints."""
+    """Editable installs expose only the retained CSMS entrypoints."""
     distribution = metadata.distribution("ocpp-csms")
     scripts = {item.name: item.value for item in distribution.entry_points if item.group == "console_scripts"}
     assert scripts["ocpp-csms"] == "ocpp_csms.cli:main"
-    assert scripts["ocpp-discover"] == "ocpp_discover.__main__:main"
+    assert scripts["ocpp-csms-mcp"] == "ocpp_csms.mcp_provider:main"
 
 
-def test_offline_wheel_contains_both_console_scripts(tmp_path):
+def test_offline_wheel_contains_csms_entrypoints(tmp_path):
     """Build a local wheel only when the backend is present offline.
 
     The existing CI installs with isolated PEP 517 builds, so setuptools may
@@ -139,11 +135,10 @@ def test_offline_wheel_contains_both_console_scripts(tmp_path):
         names = wheel.namelist()
         assert "ocpp_csms/status.py" in names
         assert "ocpp_csms/export_contract.py" in names
-        assert "ocpp_discover/service.py" in names
         entry = next(name for name in names if name.endswith(".dist-info/entry_points.txt"))
         config = wheel.read(entry).decode("utf-8")
         assert "ocpp-csms = ocpp_csms.cli:main" in config
-        assert "ocpp-discover = ocpp_discover.__main__:main" in config
+        assert "ocpp-csms-mcp = ocpp_csms.mcp_provider:main" in config
 
     # Install the genuine built wheel only into a disposable directory. No
     # repository install, service, network index, or target-host writes.
@@ -156,19 +151,17 @@ def test_offline_wheel_contains_both_console_scripts(tmp_path):
         env={**os.environ, "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1"},
     )
     assert installed.returncode == 0, installed.stdout + "\n" + installed.stderr
-    for name in ("ocpp-csms", "ocpp-discover"):
+    for name in ("ocpp-csms", "ocpp-csms-mcp"):
         assert (target / "bin" / name).is_file()
     probe_code = (
         "import importlib, pathlib, sys\n"
         "root = pathlib.Path(sys.argv[1]).resolve()\n"
-        "for name in ('ocpp_csms', 'ocpp_discover'):\n"
+        "for name in ('ocpp_csms',):\n"
         "    package = importlib.import_module(name)\n"
         "    assert pathlib.Path(package.__file__).resolve().is_relative_to(root)\n"
         "import ocpp_csms.cli as cli\n"
-        "from ocpp_discover.__main__ import main\n"
         "cli.cli_data_dir = lambda: str(root)\n"
         "assert 'txn' in cli.build_parser()[1]\n"
-        "assert callable(main)\n"
     )
     probe = subprocess.run(
         [sys.executable, "-c", probe_code, str(target)],
@@ -179,7 +172,7 @@ def test_offline_wheel_contains_both_console_scripts(tmp_path):
 
     # Exercise the actual entrypoint scripts installed from this wheel, not
     # the editable checkout or a similarly named command on PATH.
-    for name in ("ocpp-csms", "ocpp-discover"):
+    for name in ("ocpp-csms", "ocpp-csms-mcp"):
         script = target / "bin" / name
         smoke = subprocess.run(
             [str(script), "--help"],

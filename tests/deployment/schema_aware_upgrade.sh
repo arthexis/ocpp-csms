@@ -32,7 +32,7 @@ if (( TEST_SCHEMA < BASE_SCHEMA )); then
 fi
 (
   cd /tmp/ocpp-csms-base
-  run_timed_deploy clean-install handoff -- -e ocpp_discover_interface=ci-missing-if
+  run_timed_deploy clean-install handoff
   assert_current_release
 )
 sudo systemctl is-active --quiet ocpp-csms.service
