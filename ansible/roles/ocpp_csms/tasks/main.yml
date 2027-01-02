@@ -78,28 +78,22 @@
     state: link
     force: true
 
-- name: Resolve stable OCPP CSMS command target
+- name: Resolve stable and active OCPP CSMS command targets together
   ansible.builtin.command:
     argv:
       - readlink
-      - -f
+      - -e
+      - --
       - "{{ ocpp_csms_command_path }}"
-  register: ocpp_csms_command_resolved
-  changed_when: false
-
-- name: Resolve active OCPP CSMS release command
-  ansible.builtin.command:
-    argv:
-      - readlink
-      - -f
       - "{{ ocpp_csms_release_command }}"
-  register: ocpp_csms_release_command_resolved
+  register: ocpp_csms_command_targets
   changed_when: false
 
 - name: Assert stable OCPP CSMS command target
   ansible.builtin.assert:
     that:
-      - ocpp_csms_command_resolved.stdout == ocpp_csms_release_command_resolved.stdout
+      - ocpp_csms_command_targets.stdout_lines | length == 2
+      - ocpp_csms_command_targets.stdout_lines[0] == ocpp_csms_command_targets.stdout_lines[1]
     fail_msg: >-
       Stable OCPP CSMS command does not resolve to the active current release.
 

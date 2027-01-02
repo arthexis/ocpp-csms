@@ -3,6 +3,9 @@
   ansible.builtin.stat:
     path: "{{ ocpp_csms_current_link }}"
     follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
   register: ocpp_csms_current_state
 
 - name: Inspect candidate systemd unit

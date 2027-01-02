@@ -21,6 +21,9 @@
   ansible.builtin.stat:
     path: "{{ ocpp_csms_config_dir }}/tls.json"
     follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
   register: ocpp_csms_tls_config_stat
 
 - name: Preserve TLS configuration under the CSMS service identity

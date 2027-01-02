@@ -2,6 +2,9 @@
 - name: Install OCPP CSMS and provision Discover on the configured interface
   hosts: all
   gather_facts: true
+  # Keep identity, distribution, Python, architecture, service/package managers
+  # and interface facts; omit unrelated hardware/device inventories.
+  gather_subset: ['!all', 'min', 'network']
   tasks:
     # Fail before even package/bootstrap mutations; the role also rechecks before staging.
     - name: Validate CSMS deployment before package preflight
@@ -38,6 +41,9 @@
     - name: Detect configured Discover interface
       ansible.builtin.stat:
         path: "/sys/class/net/{{ ocpp_discover_interface | default('eth0') }}"
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
       register: ocpp_eth0
 
     - name: Require the selected interface for dedicated DHCP
