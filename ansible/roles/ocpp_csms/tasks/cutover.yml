@@ -167,14 +167,8 @@
         'LoadState=not-found' not in ocpp_csms_discover_idle.stdout_lines
         or 'ActiveState=inactive' not in ocpp_csms_discover_idle.stdout_lines
 
-    - name: Start critical handoff timer
-      ansible.builtin.command:
-        argv: [python3, -I, -c, "import time; print(time.monotonic_ns())"]
-      register: ocpp_csms_handoff_start
-      changed_when: false
-      when: ocpp_csms_timing_file is defined
-
     - name: Stop existing OCPP CSMS service
+      tags: [ansibler_phase_cut, ansibler_critical_begin]
       become: true
       ansible.builtin.systemd_service:
         name: "{{ ocpp_csms_service_name }}"
@@ -185,6 +179,7 @@
     # identity, checks full integrity on the stopped database and obtains a
     # writer lock without committing anything.
     - name: Verify selected storage as systemd service user
+      tags: [ansibler_phase_cut]
       become: true
       become_user: "{{ ocpp_csms_service_user }}"
       ansible.builtin.command:
@@ -210,6 +205,7 @@
     # Combine the rename and reload in one privileged Ansible round trip.
     # A failure of either still reaches the pre-writer rescue.
     - name: Install and reload live OCPP CSMS systemd unit
+      tags: [ansibler_phase_cut]
       become: true
       ansible.builtin.shell: >-
         mv -T -- {{ (ocpp_csms_service_path ~ '.pending') | quote }}
@@ -221,10 +217,12 @@
     # A candidate can commit OCPP evidence even with newly prepared storage.
     # This guard is deliberately set before invoking the writer service.
     - name: Mark candidate writer as potentially started before service start
+      tags: [ansibler_phase_cut]
       ansible.builtin.set_fact:
         ocpp_csms_candidate_writer_may_have_started: true
 
     - name: Enable and start candidate OCPP CSMS service
+      tags: [ansibler_phase_cut]
       become: true
       ansible.builtin.systemd_service:
         name: "{{ ocpp_csms_service_name }}"
@@ -232,6 +230,7 @@
         state: started
 
     - name: Verify candidate OCPP CSMS listener and application status
+      tags: [ansibler_phase_cut, ansibler_critical_healthy]
       become: true
       become_user: "{{ ocpp_csms_service_user }}"
       ansible.builtin.command:
@@ -251,20 +250,6 @@
           - --status-timeout
           - "{{ ocpp_csms_status_timeout }}"
       changed_when: false
-
-    - name: End critical handoff timer after health verification
-      ansible.builtin.command:
-        argv: [python3, -I, -c, "import time; print(time.monotonic_ns())"]
-      register: ocpp_csms_handoff_end
-      changed_when: false
-      when: ocpp_csms_timing_file is defined
-
-    - name: Write critical handoff time to deploy wrapper
-      ansible.builtin.copy:
-        dest: "{{ ocpp_csms_timing_file }}"
-        content: "{{ ((ocpp_csms_handoff_end.stdout | int) - (ocpp_csms_handoff_start.stdout | int)) // 1000000 }}\n"
-        mode: "0600"
-      when: ocpp_csms_timing_file is defined
 
     - name: Point previous at successfully active release
       ansible.builtin.file:

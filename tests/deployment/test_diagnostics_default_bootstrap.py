@@ -47,7 +47,13 @@ def test_regular_deploy_provisions_unix_receiver_without_public_exposure():
     socket = one_task(base, lambda t: action(t, "copy").get("dest", "").endswith("ocpp-csms-diagnose.socket"))
     assert "ListenStream=/run/ocpp-csms-diagnose.sock" in action(socket, "copy")["content"]
     assert "listen " not in str(base)
-    assert all(not role(t, "ocpp_expose") for t in install)
+    refresh = one_task(install, lambda t: role(t, "ocpp_expose"))
+    assert conditions(refresh) == [
+        "not (ocpp_csms_stage_only | default(false) | bool)",
+        "ocpp_csms_recovered_expose | default('') | length > 0",
+    ]
+    assert refresh["vars"]["ocpp_csms_expose"] == "{{ ocpp_csms_recovered_expose }}"
+    assert install.index(refresh) > install.index(receiver)
     assert any(role(t, "ocpp_expose") for t in public)
     assert any(role(t, "ocpp_diagnostics_receiver")
                for t in read_yaml(ROOT / "ansible/roles/ocpp_expose/tasks/main.yml"))
@@ -99,7 +105,9 @@ def test_private_and_public_ingress_stay_independent():
     assert "listen {{ diag_ip }}:{{ diag_port_num }} ssl;" in private
     assert "allow {{ diag_charger_ip }};" in private
     assert "proxy_pass http://127.0.0.1:9000" not in private
-    assert "ocpp_expose" not in (ROOT / "ansible/playbooks/install.yml").read_text()
+    refresh = one_task(_install_tasks(), lambda t: role(t, "ocpp_expose"))
+    assert "ocpp_csms_recovered_expose | default('') | length > 0" in conditions(refresh)
+
 
 
 def test_explicit_no_probe_deploy_preserves_socket_without_getconfiguration():

@@ -141,10 +141,9 @@ class CallbackModule(CallbackBase):
                 key = "other"
             sources[key] = sources.get(key, 0) + elapsed_us
         record[outcome] = record.get(outcome, 0) + 1
-        if name == "Start critical handoff timer":
+        if name == "Stop existing OCPP CSMS service":
             self._handoff_active = True
             self._handoff_phases.clear()
-            return
         if not self._handoff_active or result._result.get("skipped"):
             return
         phase = _HANDOFF_PHASES.get(name)

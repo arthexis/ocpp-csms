@@ -32,9 +32,10 @@ def dispatch(owner_lock_env, tmp_path, copy_dispatcher):
         "index = len(receipt.read_text().splitlines()) if receipt.exists() else 0\n"
         "with receipt.open('a') as stream:\n"
         "    stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
-        "for arg in sys.argv[1:]:\n"
-        "    if arg.startswith('ocpp_csms_timing_file='):\n"
-        "        pathlib.Path(arg.split('=', 1)[1]).write_text(os.environ['DISPATCH_HANDOFF'])\n"
+        "if 'ANSIBLER_TIMING_RECEIPT' in os.environ:\n"
+        "    handoff = os.environ['DISPATCH_HANDOFF']\n"
+        "    value = int(handoff) if handoff.isdigit() and len(handoff) < 15 else None\n"
+        "    pathlib.Path(os.environ['ANSIBLER_TIMING_RECEIPT']).write_text(json.dumps(dict(schema='ansibler/timing/v1', phase_task_ms=dict(pre_cut=1, cut=2, post_cut=3, unclassified=0), critical_ms=value, critical_status='verified' if value is not None else 'not_applicable' if not handoff else 'unverified', verified_windows=int(value is not None))))\n"
         "if os.environ['DISPATCH_SIGNAL'] == '1':\n"
         "    os.kill(os.getppid(), signal.SIGTERM)\n"
         "statuses = json.loads(os.environ['DISPATCH_STATUSES'])\n"
@@ -85,12 +86,6 @@ def dispatch(owner_lock_env, tmp_path, copy_dispatcher):
 def playbook(call):
     assert call[1:5] == ["-i", "localhost,", "-c", "local"]
     return Path(call[0]).name
-
-
-def timing_path(call):
-    assert call[5] == "-e"
-    assert call[6].startswith("ocpp_csms_timing_file=")
-    return Path(call[6].split("=", 1)[1])
 
 
 def persist_exposure(host, hostname):
@@ -185,10 +180,9 @@ def test_valid_explicit_exposure_dispatches_only_exposure_playbook(dispatch):
                                  "--email=operator@example.test", isolated=True)
     assert result.returncode == 0, result.stderr
     assert [playbook(call) for call in calls] == ["expose.yml"]
-    assert calls[0][7:] == ["-e", "ocpp_csms_no_certbot=true", "-e",
+    assert calls[0][5:] == ["-e", "ocpp_csms_no_certbot=true", "-e",
                             "ocpp_csms_certbot_email=operator@example.test", "-e",
                             "ocpp_csms_expose=example.test"]
-    assert not timing_path(calls[0]).exists()
 
 
 def test_stage_only_remains_available_without_development_mode(dispatch):
@@ -198,9 +192,8 @@ def test_stage_only_remains_available_without_development_mode(dispatch):
                                  *tail, isolated=True)
     assert result.returncode == 0, result.stderr
     assert [playbook(call) for call in calls] == ["install.yml"]
-    assert calls[0][7:] == ["-e", "ocpp_csms_private_diag_probe=false",
+    assert calls[0][5:] == ["-e", "ocpp_csms_private_diag_probe=false",
                             "-e", "ocpp_csms_stage_only=true", *tail]
-    assert not timing_path(calls[0]).exists()
 
 
 def test_uninstall_dispatches_only_uninstall_playbook(dispatch):
@@ -216,7 +209,7 @@ def test_plain_install_without_exposure_preserves_arguments(dispatch):
     result, calls = dispatch.run("--no-private-diag-probe", *tail, isolated=True)
     assert result.returncode == 0, result.stderr
     assert [playbook(call) for call in calls] == ["install.yml"]
-    assert calls[0][7:] == ["-e", "ocpp_csms_private_diag_probe=false", *tail]
+    assert calls[0][5:] == ["-e", "ocpp_csms_private_diag_probe=false", *tail]
     assert "Reusing existing public exposure" not in result.stdout
 
 
@@ -234,12 +227,12 @@ def test_install_refreshes_managed_exposure_only_after_success(dispatch, recorde
         assert [playbook(call) for call in calls] == ["install.yml"]
         assert "Reusing existing public exposure" not in result.stdout
         return
-    assert [playbook(call) for call in calls] == ["install.yml", "expose.yml"]
-    assert calls[1][5:] == ["-e", f"ocpp_csms_expose={hostname}",
+    assert [playbook(call) for call in calls] == ["install.yml"]
+    assert calls[0][5:] == ["-e", f"ocpp_csms_recovered_expose={hostname}",
                             "-e", "ocpp_csms_private_diag_probe=false", *tail]
-    assert f"Reusing existing public exposure: {hostname}" in result.stdout
-    assert "OCPP critical handoff time: 13.874s" in result.stdout
-    assert not timing_path(calls[0]).exists()
+    total = json.loads(next(line.removeprefix("ANSIBLER_TOTAL ") for line in result.stdout.splitlines()
+                            if line.startswith("ANSIBLER_TOTAL ")))
+    assert total["critical_ms"] == 13874
 
 
 def test_invalid_record_refuses_install_before_dispatch(dispatch):
@@ -252,26 +245,25 @@ def test_invalid_record_refuses_install_before_dispatch(dispatch):
 
 
 @pytest.mark.parametrize("handoff,expected", [
-    ("", "n/a (no verified handoff)"),
-    ("malformed", "unavailable (invalid measurement)"),
-    ("9999999999999999999999", "unavailable (invalid measurement)"),
-    ("0008", "0.008s"),
+    ("", "not_applicable"),
+    ("malformed", "unverified"),
+    ("9999999999999999999999", "unverified"),
+    ("0008", "verified"),
 ])
 def test_failed_install_preserves_exit_code_and_never_refreshes(dispatch, handoff, expected):
     persist_exposure(dispatch.host, "example.test")
     result, calls = dispatch.run(statuses=(7,), handoff=handoff, isolated=True)
     assert result.returncode == 7, result.stderr
     assert [playbook(call) for call in calls] == ["install.yml"]
-    assert expected in result.stdout
-    assert not timing_path(calls[0]).exists()
+    assert json.loads(next(line.removeprefix("ANSIBLER_TOTAL ") for line in result.stdout.splitlines() if line.startswith("ANSIBLER_TOTAL ")))["critical_status"] == expected
 
 
-def test_failed_refresh_reports_partial_success(dispatch):
+def test_persisted_exposure_failure_preserves_playbook_exit(dispatch):
     persist_exposure(dispatch.host, "example.test")
-    result, calls = dispatch.run(statuses=(0, 7), isolated=True)
-    assert result.returncode == 1, result.stderr
-    assert [playbook(call) for call in calls] == ["install.yml", "expose.yml"]
-    assert "CSMS install succeeded, but nginx exposure refresh failed." in result.stderr
+    result, calls = dispatch.run(statuses=(7,), isolated=True)
+    assert result.returncode == 7
+    assert [playbook(call) for call in calls] == ["install.yml"]
+    assert calls[0][5:] == ["-e", "ocpp_csms_recovered_expose=example.test"]
 
 
 def test_signal_during_install_does_not_refresh_exposure(dispatch):
@@ -279,7 +271,6 @@ def test_signal_during_install_does_not_refresh_exposure(dispatch):
     result, calls = dispatch.run(signal_parent=True, isolated=True)
     assert result.returncode == 143, result.stderr
     assert [playbook(call) for call in calls] == ["install.yml"]
-    assert not timing_path(calls[0]).exists()
 
 
 @pytest.mark.parametrize("args", [
@@ -328,9 +319,9 @@ def test_install_requires_ansible_but_invalid_args_do_not(dispatch):
 def test_monotonic_total_preserves_playbook_result(dispatch, status, receipt, verified):
     result, _ = dispatch.run(statuses=(status,), handoff=receipt, isolated=True)
     assert result.returncode == status
-    line, = [s for s in result.stdout.splitlines() if s.startswith("OCPP_TOTAL ")]
+    line, = [s for s in result.stdout.splitlines() if s.startswith("ANSIBLER_TOTAL ")]
     total = json.loads(line.split(" ", 1)[1])
-    assert total["mode"] == "install"
+    assert total["schema"] == "ansibler/timing/v1"
     assert total["elapsed_ms"] >= 0
-    assert total["handoff_ms"] == verified
+    assert total["critical_ms"] == verified
     assert total["exit_code"] == status

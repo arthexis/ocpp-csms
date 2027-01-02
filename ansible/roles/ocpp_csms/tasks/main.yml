@@ -1,18 +1,23 @@
 ---
 # Recheck after package preflight and preserve the guard for direct role calls.
 - name: Validate deployment preflight
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.import_tasks: preflight.yml
 
 - name: Prepare and verify immutable application release
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.import_tasks: release_prepare.yml
 
 - name: Verify access for existing Reports consumers
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.import_tasks: reports_access.yml
 
 - name: Reconcile persistent appliance configuration
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.import_tasks: persistent_config.yml
 
 - name: Inspect versioned storage plan for staged handoff
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.include_tasks: storage_plan.yml
 
 - name: Select candidate service storage directory
@@ -20,12 +25,14 @@
     ocpp_csms_service_data_dir: "{{ ocpp_csms_storage_selection.target }}"
 
 - name: Render candidate OCPP CSMS systemd unit
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.template:
     src: ocpp-csms.service.j2
     dest: "{{ ocpp_csms_candidate_service_path }}"
     mode: "0644"
 
 - name: Verify candidate systemd unit before handoff
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.command:
     argv:
       - systemd-analyze
@@ -36,6 +43,7 @@
 # Prepare a fresh schema candidate only for a real handoff. Staging must
 # never create storage; no database activation pointer exists.
 - name: Prepare versioned candidate before service downtime
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.include_tasks: storage_prepare.yml
   when:
     - not (ocpp_csms_stage_only | bool)
@@ -64,6 +72,7 @@
     mode: "0750"
 
 - name: Validate and inspect federated provider before handoff
+  tags: [ansibler_phase_pre_cut]
   ansible.builtin.include_tasks: mcp_prepare.yml
 
 # Versioned cutover remains explicitly gated until recovery is verified.
@@ -71,6 +80,7 @@
   ansible.builtin.include_tasks: cutover.yml
 
 - name: Install stable OCPP CSMS command
+  tags: [ansibler_phase_post_cut]
   become: true
   ansible.builtin.file:
     src: "{{ ocpp_csms_runtime_command }}"
@@ -79,6 +89,7 @@
     force: true
 
 - name: Resolve stable and active OCPP CSMS command targets together
+  tags: [ansibler_phase_post_cut]
   ansible.builtin.command:
     argv:
       - readlink
@@ -90,6 +101,7 @@
   changed_when: false
 
 - name: Assert stable OCPP CSMS command target
+  tags: [ansibler_phase_post_cut]
   ansible.builtin.assert:
     that:
       - ocpp_csms_command_targets.stdout_lines | length == 2
@@ -98,5 +110,6 @@
       Stable OCPP CSMS command does not resolve to the active current release.
 
 - name: Publish federated provider after verified CSMS activation
+  tags: [ansibler_phase_post_cut]
   ansible.builtin.include_tasks: mcp_publish.yml
   when: ocpp_csms_mcp_effective_enabled | bool

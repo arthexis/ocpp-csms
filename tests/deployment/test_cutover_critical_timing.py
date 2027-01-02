@@ -55,11 +55,12 @@ def test_preflight_and_unit_staging_precede_provider_withdrawal_and_handoff():
 
 def test_measured_handoff_keeps_stop_and_both_health_checks_inside_window():
     body = _activation(_tasks())["block"]
-    assert _idx(body, "Start critical handoff timer") < _idx(body, "Stop existing OCPP CSMS service")
-    assert _idx(body, "Enable and start candidate OCPP CSMS service") < _idx(
-        body, "Verify candidate OCPP CSMS listener and application status") < _idx(
-        body, "End critical handoff timer after health verification")
-    health = body[_idx(body, "Verify candidate OCPP CSMS listener and application status")]
+    stop = _idx(body, "Stop existing OCPP CSMS service")
+    ready = _idx(body, "Verify candidate OCPP CSMS listener and application status")
+    assert stop < _idx(body, "Enable and start candidate OCPP CSMS service") < ready
+    assert "ansibler_critical_begin" in body[stop]["tags"]
+    health = body[ready]
+    assert "ansibler_critical_healthy" in health["tags"]
     assert "candidate-ready" in argv(health)
     assert "--listener-timeout" in argv(health) and "--status-timeout" in argv(health)
 
