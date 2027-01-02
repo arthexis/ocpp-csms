@@ -2,6 +2,9 @@
 - name: Inspect dedicated Discover DHCP unit
   ansible.builtin.stat:
     path: /etc/systemd/system/ocpp-discover-dhcp.service
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
   register: ocpp_discover_dhcp_installed
 
 - name: Disable only a previously installed Discover DHCP unit

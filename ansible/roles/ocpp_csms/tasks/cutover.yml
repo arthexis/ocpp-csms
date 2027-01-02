@@ -3,6 +3,9 @@
   ansible.builtin.stat:
     path: "{{ ocpp_csms_current_link }}"
     follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
   register: ocpp_csms_current_state
 
 - name: Inspect candidate systemd unit
@@ -350,7 +353,7 @@
           - "{{ ocpp_csms_active_data_dir }}"
           - --service
           - "{{ ocpp_csms_service_name }}"
-        stdin: "{{ ocpp_csms_mcp_previous.content | b64decode }}"
+        stdin: "{{ ocpp_csms_mcp_previous.content | b64decode | string }}"
       changed_when: false
       when:
         - ocpp_csms_mcp_restore_safe | default(false) | bool
@@ -359,7 +362,7 @@
     - name: Restore prior provider manifest atomically after safe writer recovery
       become: true
       ansible.builtin.copy:
-        content: "{{ ocpp_csms_mcp_previous.content | b64decode }}"
+        content: "{{ ocpp_csms_mcp_previous.content | b64decode | string }}"
         dest: "{{ ocpp_csms_mcp_manifest_path }}"
         owner: root
         group: root

@@ -1,6 +1,8 @@
 """Disposable effective-account homes for real shell owner-lock tests."""
 import os
+import shutil
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -51,3 +53,35 @@ def owner_lock_env(tmp_path, monkeypatch):
                TEST_OWNER_LOCK=str(lock))
     return SimpleNamespace(home=owner_home, caller_home=caller_home,
                            lock=lock, binaries=binaries, env=env)
+
+
+@pytest.fixture
+def copy_dispatcher():
+    """Copy the real dispatcher and owner-lock helper, substituting only the
+    controller boundary in a temporary test checkout.
+    """
+    root = Path(__file__).resolve().parents[2]
+
+    def create(host, *, relocate_etc=False):
+        host.mkdir()
+        copied = host / "deploy.sh"
+        code = (root / "deploy.sh").read_text()
+        if relocate_etc:
+            code = code.replace("/etc/", f"{host}/etc/")
+        copied.write_text(code)
+        helper = host / "src/ocpp_csms/owner_lock.py"
+        helper.parent.mkdir(parents=True)
+        shutil.copyfile(root / "src/ocpp_csms/owner_lock.py", helper)
+        bootstrap = host / "bootstrap"
+        bootstrap.mkdir()
+        launcher = bootstrap / "run-playbook.sh"
+        launcher.write_text(
+            '#!/bin/sh\n'
+            'command -v ansible-playbook >/dev/null 2>&1 || {\n'
+            '  echo "No compatible installed Ansible controller and no offline wheel bundle" >&2; exit 1; }\n'
+            'exec ansible-playbook "$@"\n'
+        )
+        launcher.chmod(0o755)
+        return copied
+
+    return create

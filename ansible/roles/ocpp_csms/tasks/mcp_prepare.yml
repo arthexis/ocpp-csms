@@ -62,7 +62,9 @@
       - "{{ ocpp_csms_service_name }}"
       - --max-mode
       - "{{ 'execute' if ocpp_csms_mcp_effective_execute | bool else 'read' }}"
-    stdin: "{{ ocpp_csms_mcp_previous.content | b64decode }}"
+    # Core 2.14/2.16 coerces bare decoded JSON to a Python mapping.
+    # Preserve text exactly; the existing validator still decides eligibility.
+    stdin: "{{ ocpp_csms_mcp_previous.content | b64decode | string }}"
   register: ocpp_csms_mcp_previous_check
   changed_when: false
   failed_when: false
@@ -93,7 +95,7 @@
              '--deployment-revision', ocpp_csms_mcp_deployment_revision]
             if ocpp_csms_mcp_deployment_checkout is not none else
             (['--retain-deployment'] if ocpp_csms_mcp_restore_safe | bool else [])) }}
-    stdin: "{{ (ocpp_csms_mcp_previous.content | b64decode) if ocpp_csms_mcp_existing.stat.exists | default(false) else '' }}"
+    stdin: "{{ ((ocpp_csms_mcp_previous.content | b64decode) if ocpp_csms_mcp_existing.stat.exists | default(false) else '') | string }}"
   register: ocpp_csms_mcp_candidate
   changed_when: false
   when: ocpp_csms_mcp_effective_enabled | bool

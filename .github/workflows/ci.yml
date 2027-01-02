@@ -197,8 +197,26 @@ jobs:
       - name: Appliance script syntax
         run: sh -n deploy.sh
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - name: Install Ansible validation tools
         run: python -m pip install ansible-core ansible-lint
+      - name: Verify shared controller source and static contracts
+        run: |
+          set -eu
+          pin=$(cat bootstrap/ANSIBLER.REVISION)
+          source_dir="$RUNNER_TEMP/ansibler-source"
+          git init -q "$source_dir"
+          git -C "$source_dir" fetch --depth=1 https://github.com/arthexis/ansibler.git "$pin"
+          git -C "$source_dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$pin"
+          for file in controller.sh controller_probe.py run-playbook.sh; do
+            cmp "bootstrap/$file" "$source_dir/bootstrap/$file"
+          done
+          python -m venv "$RUNNER_TEMP/ansibler-lint"
+          "$RUNNER_TEMP/ansibler-lint/bin/python" -m pip install "$source_dir"
+          "$RUNNER_TEMP/ansibler-lint/bin/ansibler" check .
 
       - name: Ansible syntax check
         run: |
@@ -227,8 +245,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Ansible
-        run: python3 -m pip install --user ansible-core
+      - name: Install native Ubuntu Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core
 
       - name: Verify same-schema upgrade and storage integrity
         shell: bash
@@ -284,8 +304,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Ansible
-        run: python3 -m pip install --user ansible-core
+      - name: Install native Ubuntu Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core
 
       - name: Verify isolated new-schema deployment with disposable candidate
         shell: bash
@@ -360,9 +382,8 @@ jobs:
           set -euo pipefail
           test "$GITHUB_ACTIONS" = true
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          python3 -m pip install --user ansible-core
           sudo apt-get update
-          sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping iputils-ping gcc openssl
+          sudo apt-get install -y ansible-core python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping iputils-ping gcc openssl
 
       - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
         shell: bash
@@ -475,6 +496,20 @@ jobs:
             echo "Ansible validation did not succeed: $ANSIBLE_RESULT"
             exit 1
           fi
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.docs_only != 'true'
+      - name: Download both benchmark pair receipts
+        if: needs.changes.outputs.docs_only != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: phases-deployment_benchmark-pair-*
+          path: benchmark-receipts
+      - name: Verify complete sample set and report combined statistics
+        if: needs.changes.outputs.docs_only != 'true'
+        run: |
+          python3 tests/deployment/phase_receipt.py benchmark-summary \
+            benchmark-receipts/phases-deployment_benchmark-pair-1/csms-phases.jsonl \
+            benchmark-receipts/phases-deployment_benchmark-pair-2/csms-phases.jsonl
 
 
   deployment_benchmark:
@@ -483,14 +518,21 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        pair: [1, 2]
     env:
       CSMS_EVIDENCE: /tmp/csms-phases.jsonl
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: python3 -m pip install --user ansible-core
-      - run: bash tests/deployment/benchmark.sh
+      - name: Install native Ubuntu Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core
+      - run: bash tests/deployment/benchmark.sh "${{ matrix.pair }}"
       - name: Report median and range in milliseconds
         if: always()
         run: python3 tests/deployment/phase_receipt.py summary
@@ -498,6 +540,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: phases-${{ github.job }}
+          name: phases-deployment_benchmark-pair-${{ matrix.pair }}
           path: /tmp/csms-phases.jsonl
           if-no-files-found: error

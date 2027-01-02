@@ -10,6 +10,7 @@ import websockets
 
 from ocpp_csms import transaction_shadow as arm
 from ocpp_csms.evidence.store import EventStore
+from ocpp_csms.persistent_wal import persistent_wal
 from ocpp_csms.server import CSMSServer
 from ocpp_csms.transactions.archive import TransactionArchive
 
@@ -123,12 +124,22 @@ def exercise_station(tmp_path, monkeypatch, existing, absent):
     monkeypatch.setenv("OCPP_TRANSACTION_SHADOW_STATION", "LAB")
     monkeypatch.delenv("OCPP_SHADOW_STATION", raising=False)
     live = os.getenv("TRIAL_LIVE") == "1"
-    root = Path("/run/ocpp-shadow-arm") if live else tmp_path
+    root = Path("/run/ocpp-shadow-arm") if live else tmp_path / "arm-state"
+    if not live:
+        # Match the service's separate runtime and policy-storage directories.
+        # The test itself must not flood the policy watch with status writes.
+        root.mkdir(mode=0o700)
     monkeypatch.setattr(arm, "ROOT", root)
     policy = tmp_path / "rfid.csv"
     if not absent:
         policy.write_text("TEST,Example,true\nDENY,Other,false\n")
-    server = CSMSServer("127.0.0.1", 0, TransactionArchive(tmp_path), EventStore(tmp_path))
+    # Both socket variants (including the real systemd/FIFO reader) use
+    # isolated synthetic evidence storage. The positive transport trial
+    # tests matching one transaction, not scheduler-dependent exhaustion
+    # of the absence watch's bounded drain. Separate backlog/drift tests
+    # still exercise the real fail-closed guard without substitution.
+    evidence = tmp_path / "evidence"
+    server = CSMSServer("127.0.0.1", 0, TransactionArchive(tmp_path), EventStore(evidence))
     trial = server._trial
     if not live:
         r, w = os.pipe()
@@ -171,7 +182,11 @@ def exercise_station(tmp_path, monkeypatch, existing, absent):
                 assert await asyncio.to_thread(trial.finished.wait, 4)
                 await exchange(ws, "later", "Heartbeat", {})
 
-    asyncio.run(check())
+    # serve_forever normally keeps the WAL open for the whole server lifetime.
+    # This lower-level socket fixture must do the same to avoid artificial
+    # WAL/shm create-delete bursts under the deliberately fail-closed watcher.
+    with persistent_wal(evidence):
+        asyncio.run(check())
     assert "DISARMED_SENT" in (root / "status.json").read_text()
     assert not (root / "ready").exists()
     assert not trial.frames
@@ -224,7 +239,7 @@ def test_no_policy_fallback(tmp_path, case):
     assert not trial.armed.is_set()
 
 
-@pytest.mark.parametrize("case", ["transient", "replace", "watch-loss", "loader", "overflow"])
+@pytest.mark.parametrize("case", ["transient", "replace", "watch-loss", "loader", "overflow", "backlog"])
 def test_absence_drift(tmp_path, case, monkeypatch):
     from ocpp_csms import absent_policy as ap
 
@@ -246,6 +261,14 @@ def test_absence_drift(tmp_path, case, monkeypatch):
         elif case == "loader":
             monkeypatch.setattr(ap, "load_rfid_authorization",
                                 lambda _: type("Policy", (), {"valid": True, "allow_all": False}))
+        elif case == "backlog":
+            # Even unrelated, valid events must fail closed when the bounded
+            # drain cannot establish a quiescent watch.
+            name = b"noise\0\0\0"
+            monkeypatch.setattr(
+                ap.os, "read",
+                lambda *_: ap._EVENT.pack(guard.watch, 0x002, 0, len(name)) + name,
+            )
         else:
             monkeypatch.setattr(ap.os, "read", lambda *_: ap._EVENT.pack(-1, 0x4000, 0, 0))
         with pytest.raises(ValueError):

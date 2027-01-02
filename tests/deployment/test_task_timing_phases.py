@@ -171,3 +171,56 @@ def test_configuration_source_breakdown_is_bounded_and_reconciles(monkeypatch, c
     summarize([{"status": 0, "variant": "after", "label": "upgrade",
                 "total": {"elapsed_ms": 800, "handoff_ms": None}, "plays": [phases]}])
     assert "after upgrade config_discover_ms 1 250.0 250.0 250.0" in capsys.readouterr().out
+
+
+def test_benchmark_pairs_preserve_complete_counterbalanced_samples(capsys):
+    import copy
+    import pytest
+
+    module = runpy.run_path(str(Path(__file__).with_name("phase_receipt.py")))
+    labels = module["BENCHMARK_LABELS"]
+    validate = module["validate_benchmark_pairs"]
+    summarize = module["summarize"]
+
+    def rows(pair, variants):
+        return [
+            {
+                "variant": variant, "trial": pair, "label": label,
+                "baseline": "a" * 40, "status": 0,
+                "plays": [{"configuration": {"elapsed_us": 1000}}],
+                "total": {
+                    "exit_code": 0, "elapsed_ms": 8000,
+                    "handoff_ms": 2000 if label in {
+                        "clean-install", "same-schema-activation", "schema-advance",
+                    } else None,
+                },
+            }
+            for variant in variants for label in labels
+        ]
+
+    pairs = {"1": rows("1", ("before", "after")), "2": rows("2", ("after", "before"))}
+    records = validate(pairs)
+    assert len(records) == 20
+    summarize(records)
+    summary = capsys.readouterr().out
+    assert "before clean-install elapsed_ms 2 8000.0 8000 8000" in summary
+    assert "after schema-advance handoff_ms 2 2000.0 2000 2000" in summary
+
+    for corrupt in ("missing", "duplicate", "misordered", "wrong-pair", "failed", "baseline", "handoff"):
+        broken = copy.deepcopy(pairs)
+        if corrupt == "missing":
+            broken["2"].pop()
+        elif corrupt == "duplicate":
+            broken["1"].append(broken["1"][0])
+        elif corrupt == "misordered":
+            broken["1"].reverse()
+        elif corrupt == "wrong-pair":
+            broken["2"][0]["trial"] = "1"
+        elif corrupt == "failed":
+            broken["2"][0]["status"] = 1
+        elif corrupt == "baseline":
+            broken["2"][0]["baseline"] = "b" * 40
+        else:
+            broken["1"][0]["total"]["handoff_ms"] = None
+        with pytest.raises(ValueError, match="benchmark"):
+            validate(broken)
