@@ -39,9 +39,17 @@ for sample in "${samples[@]}"; do
     pid="$(systemctl show ocpp-csms.service -p MainPID --value)"
     upload=/var/lib/ocpp-csms/diagnostics
     timestamp="$(stat -c %z "$upload")"
+    if [[ $VARIANT == after ]]; then
+      source tests/deployment/idempotent_deployment.sh
+      TEST_SCHEMA="$(awk '/^CURRENT_SCHEMA_VERSION = / {print $3}' src/ocpp_csms/schema.py)"
+      [[ "$TEST_SCHEMA" =~ ^[1-9][0-9]*$ ]]
+      export TEST_SCHEMA
+      capture_idempotent_state
+    fi
     run_timed_deploy unchanged-reinstall unchanged "${fixture[@]}"
     if [[ $VARIANT == after ]]; then
       test "$(stat -c %z "$upload")" = "$timestamp"
+      assert_idempotent_state
     fi
     git commit --allow-empty -qm 'fixture: same schema'
     candidate="$owner/releases/$(git rev-parse --short=12 HEAD)"
@@ -50,6 +58,9 @@ for sample in "${samples[@]}"; do
     test -x "$candidate/venv/bin/ocpp-csms"
     test "$(readlink -f "$owner/current")" = "$old"
     test "$(systemctl show ocpp-csms.service -p MainPID --value)" = "$pid"
+    if [[ $VARIANT == after ]]; then
+      assert_idempotent_state
+    fi
     unit="$owner/candidate/ocpp-csms.service"
     checksum="$(sha256sum "$unit")"
     printf 'invalid staged content\n' > "$unit"
