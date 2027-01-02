@@ -133,11 +133,12 @@ def exercise_station(tmp_path, monkeypatch, existing, absent):
     policy = tmp_path / "rfid.csv"
     if not absent:
         policy.write_text("TEST,Example,true\nDENY,Other,false\n")
-    # In this positive socket test keep synthetic evidence writes below a
-    # separate directory so scheduler-dependent filesystem churn cannot
-    # exhaust the absence watch's bounded drain. Drift and overload retain
-    # their separate fail-closed tests; no guard behavior is substituted.
-    evidence = tmp_path if live else tmp_path / "evidence"
+    # Both socket variants (including the real systemd/FIFO reader) use
+    # isolated synthetic evidence storage. The positive transport trial
+    # tests matching one transaction, not scheduler-dependent exhaustion
+    # of the absence watch's bounded drain. Separate backlog/drift tests
+    # still exercise the real fail-closed guard without substitution.
+    evidence = tmp_path / "evidence"
     server = CSMSServer("127.0.0.1", 0, TransactionArchive(tmp_path), EventStore(evidence))
     trial = server._trial
     if not live:
