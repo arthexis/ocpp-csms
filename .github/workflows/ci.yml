@@ -193,6 +193,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/ansibler-lint"
           "$RUNNER_TEMP/ansibler-lint/bin/python" -m pip install "$source_dir"
           "$RUNNER_TEMP/ansibler-lint/bin/ansibler" check .
+          PYTHONPATH="$PWD/src:$source_dir" python tests/ansible/test_ansibler_provider_contract.py
 
       - name: Ansible syntax check
         run: |
