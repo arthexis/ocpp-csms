@@ -23,32 +23,25 @@ sudo ip link add ocppci0 type dummy
 trap 'sudo ip link del ocppci0' EXIT
 sudo ip link set ocppci0 up
 [[ -z "$(ip -o -4 addr show dev ocppci0)" ]]
-fixture=(--no-private-diag-probe -- -e ocpp_discover_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
-# Measure the incremental Discover change while the pre-split commit is
-# available. Squash merges may retain only the original #443 baseline.
-BASELINE=f44f3e819acac53d34d42e98d67c36099f3ca02b
-if ! git cat-file -e "$BASELINE^{commit}" 2>/dev/null; then
-  BASELINE=0262d81405fd17919192c18c77458e72a71aaae7
-fi
+# Exact preceding release, not a mixed overlay of old Discover tasks.
+BASELINE=e5020096a09872b43ebd81a7c314d5798e13470c
+git cat-file -e "$BASELINE^{commit}"
 echo "Configuration comparison baseline $BASELINE"
 export VARIANT TRIAL BASELINE
 for sample in "${samples[@]}"; do
   VARIANT="${sample%-*}"
   TRIAL="${sample#*-}"
-  git worktree add --detach "$scratch/$sample" HEAD
+  revision=HEAD
+  if [[ $VARIANT == before ]]; then revision="$BASELINE"; fi
+  git worktree add --detach "$scratch/$sample" "$revision"
   (
     cd "$scratch/$sample"
     git config --local user.email ci@example.invalid
     git config --local user.name 'CI Fixture'
     if [[ $VARIANT == before ]]; then
-      # Compare only the configuration tasks. Keep identical timing on both sides.
-      git restore --source="$BASELINE" -- \
-        ansible/roles/ocpp_discover/templates/ocpp-discover.service.j2 \
-        ansible/roles/ocpp_discover/tasks/main.yml \
-        ansible/roles/ocpp_discover/tasks/on-demand.yml \
-        ansible/roles/ocpp_diagnostics_receiver/tasks/main.yml \
-        ansible/roles/ocpp_diagnostics_receiver/tasks/verify.yml
-      git commit -qam 'fixture: compare configuration with separate module invocations'
+      fixture=(--no-private-diag-probe -- -e ocpp_discover_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
+    else
+      fixture=(--no-private-diag-probe -- -e ocpp_csms_diagnostics_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
     fi
     run_timed_deploy clean-install handoff "${fixture[@]}"
     assert_current_release
@@ -61,7 +54,11 @@ for sample in "${samples[@]}"; do
       test "$(stat -c %z "$upload")" = "$timestamp"
     fi
     units=(/etc/systemd/system/ocpp-discover{,-restore}.service)
-    metadata="$(stat -c '%i %z' "${units[@]}")"
+    if [[ $VARIANT == before ]]; then
+      metadata="$(stat -c '%i %z' "${units[@]}")"
+    else
+      for unit in "${units[@]}"; do test ! -e "$unit"; done
+    fi
     git commit --allow-empty -qm 'fixture: same schema'
     candidate="$owner/releases/$(git rev-parse --short=12 HEAD)"
     test ! -e "$candidate"
@@ -75,6 +72,8 @@ for sample in "${samples[@]}"; do
     run_timed_deploy same-schema-activation handoff "${fixture[@]}"
     test "$(sha256sum "$unit")" = "$checksum"
     if [[ $VARIANT == after ]]; then
+      for unit in "${units[@]}"; do test ! -e "$unit"; done
+    else
       test "$(stat -c '%i %z' "${units[@]}")" = "$metadata"
     fi
     assert_current_release

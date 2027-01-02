@@ -60,8 +60,7 @@ def test_install_facts_cover_all_used_fields_on_native_ansible(tmp_path):
 def test_metadata_only_probes_do_not_calculate_unused_properties():
     optimized = {
         "ocpp_eth0", "ocpp_csms_release_directory", "ocpp_csms_tls_config_stat",
-        "ocpp_csms_current_state", "ocpp_discover_lifecycle_file",
-        "ocpp_discover_dhcp_installed",
+        "ocpp_csms_current_state",
     }
     integrity = {"mcp_entry", "ocpp_csms_candidate_service_state", "ocpp_csms_live_service_state"}
     observed = {}

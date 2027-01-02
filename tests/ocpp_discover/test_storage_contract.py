@@ -72,18 +72,6 @@ def test_live_schema_switch_and_reversal_follow_writer(tmp_path):
     )
     assert validate_storage(active, 123, proc_root=proc) == active
 
-def test_role_guards_before_persistent_network_mutation():
-    repo = Path(__file__).resolve().parents[2]
-    defaults = (repo / "ansible/roles/ocpp_discover/defaults/main.yml").read_text()
-    tasks = (repo / "ansible/roles/ocpp_discover/tasks/main.yml").read_text()
-    unit = (repo / "ansible/roles/ocpp_discover/templates/ocpp-discover.service.j2").read_text()
-    assert "ocpp_csms_service_data_dir | mandatory" in defaults
-    assert tasks.index("Verify running CSMS storage") < tasks.index("Install stable OCPP Discover command")
-    assert tasks.index("Verify running CSMS storage") < tasks.index("Prepare OCPP Discover persistent integration")
-    assert "ExecStartPre=" in unit and "ocpp_discover.storage_contract" in unit
-    assert "OCPP_DISCOVER_ALLOW_ROUTED_HTTP_80" not in unit
-
-
 # Exercise the actual CLI boundary used by ExecStartPre. Never run systemctl.
 from subprocess import CalledProcessError, CompletedProcess
 from unittest.mock import patch
@@ -168,37 +156,13 @@ def test_ro_query_does_not_change_fixture_bytes_or_files(tmp_path):
     assert after == before
 
 
-def test_preflight_and_fail_forward_order_preserved():
+def test_fail_forward_order_preserved_after_installer_decoupling():
     repo = Path(__file__).resolve().parents[2]
-    tasks = (repo / "ansible/roles/ocpp_discover/tasks/main.yml").read_text()
     cutover = (repo / "ansible/roles/ocpp_csms/tasks/cutover.yml").read_text()
     install = (repo / "ansible/playbooks/install.yml").read_text()
-    unit = (repo / "ansible/roles/ocpp_discover/templates/ocpp-discover.service.j2").read_text()
-    assert tasks.index("Verify running CSMS storage") < tasks.index("Install stable OCPP Discover command")
-    assert tasks.index("Verify running CSMS storage") < tasks.index("Prepare OCPP Discover persistent integration")
-    assert tasks.index("Verify running CSMS storage") < tasks.index("Enable nftables service for future boots")
-    assert install.index("name: Deploy OCPP CSMS") < install.index("name: Deploy OCPP Discover")
+    assert "name: Deploy OCPP Discover" not in install
     assert "ocpp_csms_candidate_writer_may_have_started: true" in cutover
     assert "Refuse automatic rollback after activation or writer start" in cutover
-    assert unit.index("ExecStartPre=") < unit.index("ExecStart=")
-    assert "OCPP_DISCOVER_ALLOW_ROUTED_HTTP_80" not in unit
-
-
-def test_fresh_policy_is_recorded_before_creating_legacy_footprint():
-    repo = Path(__file__).resolve().parents[2]
-    tasks = (repo / "ansible/roles/ocpp_discover/tasks/main.yml").read_text()
-    assert (tasks.index("import_tasks: qualification.yml")
-            < tasks.index("Persist first-install selected policy")
-            < tasks.index("Ensure OCPP Discover persistent state directory exists")
-            < tasks.index("Prepare OCPP Discover persistent integration"))
-    assert (tasks.index("Verify inherited network state") < tasks.index("import_tasks: inspect.yml")
-            < tasks.index("include_tasks: provision.yml") < tasks.index("include_tasks: on-demand.yml")
-            < tasks.index("include_tasks: dhcp.yml"))
-    provision = (repo / "ansible/roles/ocpp_discover/tasks/provision.yml").read_text()
-    assert (provision.index("Verify candidate OCPP Discover systemd unit")
-            < provision.index("Validate candidate boot-only unit")
-            < provision.index("Install live OCPP Discover systemd unit")
-            < provision.index("import_tasks: inspect.yml"))
 
 
 def test_boot_readiness_wait_retries_transient_mainpid(tmp_path):

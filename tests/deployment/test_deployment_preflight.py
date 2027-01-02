@@ -49,7 +49,11 @@ def test_preflight_reuses_live_storage_authority_before_packages():
     assert "/src/ocpp_csms/active_storage.py" in argv(live)[3]
     assert argv(live)[4:] == ["--service", "{{ ocpp_csms_service_name }}",
                              "--storage-root", "{{ ocpp_csms_data_dir }}"]
-    assert not any("systemctl" in str(argv(t)) for t in tasks)
+    service_checks = [t for t in tasks if "systemctl" in str(argv(t))]
+    assert len(service_checks) == 1
+    assert service_checks[0]["register"] == "ocpp_csms_legacy_discover"
+    assert argv(service_checks[0])[:2] == ["systemctl", "show"]
+    assert set(service_checks[0]["loop"]) == {"ocpp-discover.service", "ocpp-discover-restore.service"}
     retired = task_index(tasks, lambda t: action(t, "assert").get("that") == "ocpp_csms_dev is not defined")
     gate = task_index(tasks, lambda t: "ocpp_csms_preflight_active.stdout" in str(action(t, "assert")))
     assert retired < tasks.index(candidate) < tasks.index(live) < gate

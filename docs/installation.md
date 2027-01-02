@@ -8,7 +8,7 @@ Use the reviewed revision on an authorized host. Plan credentials, network isola
 
 1. Verify target, reviewed release and network ownership. Keep public ingress closed until authentication is checked.
 2. Install and verify the active service and evidence directory using `systemctl show ocpp-csms -p ExecStart -p MainPID` and `ocpp-csms status`.
-3. Configure the charger URL and credentials or follow [Discover](discover.md).
+3. Configure the charger URL, credentials and satellite network manually; USB tethering can provide a management uplink.
 4. Confirm charger identity, fresh inbound OCPP evidence and connector state.
 5. Verify Reports ingests the correct source. Require separate field acceptance for the first real charge.
 
@@ -20,15 +20,12 @@ Do not restart or change exposure during charging. Escalate ambiguous writer, re
 
 Run `./deploy.sh` as a non-root operator. It invokes
 `ansible/playbooks/install.yml` on cloud and satellite hosts. CSMS always
-listens on `0.0.0.0:9000`. Discover is installed whenever `eth0` exists,
-even without a connected charger. Discover redirects supported plaintext
-traffic; it does not terminate TLS.
+listens on `0.0.0.0:9000` by default. Since 0.2.0 the installer does not provision Discover, DHCP, endpoint adaptation or restore units. Private diagnostics and explicit authenticated exposure remain separate. Legacy Discover artifacts must be assessed and retired manually; the installer does not change them.
 
 A normal install refreshes public WSS only from `/etc/ocpp-csms/exposure.toml`.
 If the file is missing, verify the intended site and certificate ownership,
 then run `./deploy.sh --expose HOSTNAME` explicitly to restore the record.
-Review [legacy Discover migration](discover.md#on-demand-lifecycle) before
-upgrading older appliances. Retain historical dependency trees referenced by
+Verify existing Discover-dependent connectivity before upgrading older appliances. Retire legacy units manually after confirming direct OCPP connectivity; do not use deployment as a network cleanup operation. Retain historical dependency trees referenced by
 releases or processes and any whose ownership cannot be verified.
 
 The deployment wrapper validates its own options before preparing the owner
@@ -278,12 +275,11 @@ charger handshake and real-device reconnect remain separate field tests.
 
 `./deploy.sh --uninstall` runs `ansible/playbooks/uninstall.yml` and removes
 managed systemd services (including the diagnostic receiver and its activation
-socket), replaceable application releases, Discover-owned persistent nftables
-integration, identifiable CSMS-managed nginx sites, and persisted public/private
+socket), replaceable application releases, identifiable CSMS-managed nginx sites, and persisted public/private
 ingress selections. An ambiguous private nginx site must be resolved before
 uninstalling. It does not delete SQLite databases, transaction/diagnostic
 archives, Basic authentication credentials, or TLS certificates/keys.
-Back up durable data before uninstalling.
+Back up durable data before uninstalling. If legacy Discover units still exist, uninstall refuses before mutating CSMS; retire those units manually first. The uninstaller does not remove Discover-owned network state.
 
 ### Canary deployment and validation
 
@@ -295,7 +291,7 @@ reviewed commit, not an arbitrary newer main revision. Stage with
 and the active charge state, then activate through the approved installer
 when safe. The no-probe flag avoids live private diagnostics configuration
 requests during a release-only rollout. Verify active revision, CSMS
-listener, database integrity, Discover where applicable, and Reports
+listener, database integrity, direct OCPP connectivity, and Reports
 read access. A dispatch or staging result is not activation evidence.
 
 Field simulator and external WSS acceptance are separate operator-authorized

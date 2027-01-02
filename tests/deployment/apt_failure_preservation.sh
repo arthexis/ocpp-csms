@@ -20,7 +20,7 @@ from pathlib import Path
 import sys
 p = Path(sys.argv[1])
 source = p.read_text()
-needle = "'python3', 'python3-venv', 'python3-pip', 'iproute2', 'tcpdump'"
+needle = "'python3', 'python3-venv', 'python3-pip', 'iproute2', 'acl'"
 assert source.count(needle) == 1
 p.write_text(source.replace(needle, needle + ", 'ocpp-csms-ci-nonexistent-package'"))
 PY

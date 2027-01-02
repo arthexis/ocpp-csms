@@ -19,7 +19,7 @@ ocpp-csms status
 ocpp-csms --help
 ```
 
-Installation uses `ansible/playbooks/install.yml`; Discover is installed when `eth0` exists, but requires the **active schema-selected CSMS data directory** and read-only startup validation against the running CSMS writer. An installed or active Discover service does not imply routed HTTP is enabled, that an endpoint adaptation was proven, or that a physical charger is healthy. See [Discover operations](docs/discover.md). Public WSS exposure is **a separate authenticated deployment step**. See [operations](docs/installation.md) before exposing a port or enrolling a production charger.
+Installation uses `ansible/playbooks/install.yml`. Starting with 0.2.0, CSMS no longer provisions or removes Discover; configure the charger and satellite network independently. Existing Discover units and state are left untouched pending individual manual retirement. The legacy Python runtime remains temporarily available for those units. Public WSS exposure is **a separate authenticated deployment step**. See [operations](docs/installation.md) before exposing a port or enrolling a production charger.
 
 ## First diagnostics
 

@@ -1,5 +1,5 @@
 ---
-- name: Install OCPP CSMS and provision Discover on the configured interface
+- name: Install OCPP CSMS
   hosts: all
   gather_facts: true
   # Keep identity, distribution, Python, architecture, service/package managers
@@ -13,7 +13,7 @@
         tasks_from: preflight
         public: true
 
-    # Existing quality installations must preserve the network and Discover units.
+    # Existing quality installations must preserve network configuration.
     - name: Update only the qualified quality writer
       when: ocpp_quality_writer_only | default(false) | bool
       block:
@@ -22,7 +22,6 @@
             that:
               - ansible_facts['hostname'] == 'gway-004'
               - ansible_connection == 'local'
-              - not (ocpp_discover_dhcp_enabled | default(false) | bool)
               - not (ocpp_csms_stage_only | default(false) | bool)
               - not (ocpp_csms_private_diag_probe | default(true) | bool)
 
@@ -38,19 +37,13 @@
         - name: Finish before network and diagnostics provisioning
           ansible.builtin.meta: end_host
 
-    - name: Detect configured Discover interface
+    - name: Detect configured private diagnostics interface
       ansible.builtin.stat:
-        path: "/sys/class/net/{{ ocpp_discover_interface | default('eth0') }}"
+        path: "/sys/class/net/{{ ocpp_csms_diagnostics_interface | default('eth0') }}"
         get_checksum: false
         get_mime: false
         get_attributes: false
       register: ocpp_eth0
-
-    - name: Require the selected interface for dedicated DHCP
-      ansible.builtin.assert:
-        that: ocpp_eth0.stat.exists
-        fail_msg: Dedicated DHCP requires the configured physical interface.
-      when: ocpp_discover_dhcp_enabled | default(false) | bool
 
     - name: Detect nginx installed before this field bootstrap
       ansible.builtin.command:
@@ -65,11 +58,8 @@
       become: true
       ansible.builtin.apt:
         name: >-
-          {{ ['python3', 'python3-venv', 'python3-pip', 'iproute2', 'tcpdump', 'acl']
-             + (['nftables', 'nginx', 'openssl'] if ocpp_eth0.stat.exists else [])
-             + (['iputils-arping'] if ocpp_eth0.stat.exists and (ocpp_discover_direct_pair | default([]) | length == 2) else [])
-             + (['dnsmasq-base'] if ocpp_eth0.stat.exists and (ocpp_discover_dhcp_enabled | default(false) | bool)
-                and not (ocpp_csms_stage_only | default(false) | bool) else []) }}
+          {{ ['python3', 'python3-venv', 'python3-pip', 'iproute2', 'acl']
+             + (['nftables', 'nginx', 'openssl'] if ocpp_eth0.stat.exists else []) }}
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -98,35 +88,9 @@
         state: reloaded
       when: ocpp_removed_stock_site.changed | default(false)
 
-    # iproute2 is now available. Use the candidate guard before changing the
-    # writer, then repeat from the installed release before starting DHCP.
-    - name: Verify dedicated DHCP topology before CSMS handoff
-      ansible.builtin.command:
-        argv:
-          - /usr/bin/python3
-          - -I
-          - -B
-          - -c
-          - "{{ lookup('ansible.builtin.file', ocpp_csms_controller_source_dir + '/src/ocpp_discover/dhcp_guard.py') }}"
-          - "{{ ocpp_discover_interface | default('eth0') }}"
-          - "{{ ocpp_discover_dhcp_start }}"
-          - "{{ ocpp_discover_dhcp_end }}"
-      changed_when: false
-      check_mode: false
-      when:
-        - ocpp_discover_dhcp_enabled | default(false) | bool
-        - not (ocpp_csms_stage_only | default(false) | bool)
-
     - name: Deploy OCPP CSMS
       ansible.builtin.include_role:
         name: ocpp_csms
-
-    - name: Deploy OCPP Discover for an active release
-      ansible.builtin.include_role:
-        name: ocpp_discover
-      when:
-        - ocpp_eth0.stat.exists
-        - not (ocpp_csms_stage_only | default(false) | bool)
 
     # A Unix socket is installed by default; no public endpoint is created.
     - name: Provision diagnostics receiver for every normal installation

@@ -116,10 +116,10 @@ elif __name__ == "__main__":
             config = record["plays"][0]["configuration"]
             detail = config["by_source_us"]
             seen = {key.split(":", 1)[0] for key in detail}
-            required = {"discover", "boot", "receiver", "socket"}
-            if record["variant"] == "after":
-                required.add("unit_check")
-                if ("provision" in seen) != (label in {"clean-install", "schema-advance"}):
-                    raise SystemExit("Unexpected Discover provisioning path: " + label)
+            required = {"receiver", "socket"}
+            if record["variant"] == "before":
+                required |= {"discover", "boot", "unit_check"}
+            elif seen & {"discover", "boot", "unit_check", "provision", "dhcp"}:
+                raise SystemExit("Retired Discover configuration executed: " + label)
             if sum(detail.values()) != config["elapsed_us"] or not required <= seen:
                 raise SystemExit("Missing or inconsistent configuration evidence")

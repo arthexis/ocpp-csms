@@ -221,12 +221,12 @@ jobs:
       - name: Ansible syntax check
         run: |
           set -euo pipefail
-          for playbook in ansible/playbooks/*.yml tests/deployment/fixtures/*.yml; do
+          for playbook in ansible/playbooks/*.yml; do
             ansible-playbook "$playbook" -i localhost, --syntax-check
           done
 
       - name: Ansible lint
-        run: ansible-lint --profile basic ansible/ tests/deployment/fixtures/
+        run: ansible-lint --profile basic ansible/
 
 
 
@@ -376,12 +376,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - lab: dhcp
-            name: Discover cold DHCP proof and rollback
           - lab: wired
             name: Discover wired simulator
           - lab: lifecycle
-            name: Discover real systemd and Ansible isolated lifecycle
+            name: CSMS-only installation and legacy Discover preservation
 
     steps:
       - name: Check out complete history
@@ -395,12 +393,7 @@ jobs:
           test "$GITHUB_ACTIONS" = true
           test "$RUNNER_ENVIRONMENT" = github-hosted
           sudo apt-get update
-          sudo apt-get install -y ansible-core python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping iputils-ping gcc openssl
-
-      - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
-        if: matrix.lab == 'dhcp'
-        shell: bash
-        run: sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/deployment/discover_dhcp_zero_state.sh
+          sudo apt-get install -y ansible-core python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump iputils-arping iputils-ping gcc openssl
 
       - name: Verify wired Discover with the pinned OCPP simulator
         if: matrix.lab == 'wired'
@@ -426,7 +419,7 @@ jobs:
           "$lab/venv/bin/python" -c 'from importlib.metadata import version; print("ocpp-simulator", version("ocpp-simulator"))'
           sudo env PYTHONPATH="$PWD/src" "$lab/venv/bin/python" scripts/wired_discover_lab.py
 
-      - name: Run real Ansible/systemd fixture on isolated dummy ocppci0
+      - name: Verify CSMS-only install and legacy preservation
         if: matrix.lab == 'lifecycle'
         shell: bash
         run: bash tests/deployment/discover_systemd_lifecycle.sh
