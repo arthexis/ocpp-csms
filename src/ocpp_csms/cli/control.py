@@ -28,7 +28,7 @@ def add_control_commands(
 
     close = subcommands.add_parser("close-idle-session", help="Close one exact idle WebSocket (authorized maintenance only)")
     add(close, "--cp", dest="charger_option", required=True, help="Exact charge point ID")
-    add(close, "--session-id", required=True, help="Exact current discovery session ID")
+    add(close, "--session-id", required=True, help="Exact current OCPP session ID")
 
     return {"start": start, "reset": reset, "close-idle-session": close}
 

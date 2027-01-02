@@ -31,32 +31,6 @@ def test_roles_do_not_install_packages_after_cutover():
                         assert value.get("update_cache") is not True, path
 
 
-def test_discover_only_packages_and_role_are_no_longer_installed():
+def test_csms_runtime_packages_are_present():
     packages = action(one_task(_install(), lambda t: "ansible.builtin.apt" in t), "apt")["name"]
-    assert all(package not in packages for package in ("tcpdump", "iputils-arping", "dnsmasq-base"))
-    assert all(not role(t, "ocpp_discover") for t in walk_tasks(_install()))
     assert all(package in packages for package in ("nginx", "openssl", "iproute2", "acl", "nftables"))
-
-
-def test_csms_install_and_uninstall_do_not_manage_legacy_units_or_network():
-    pre = read_yaml(REPO_ROOT / "ansible/roles/ocpp_csms/tasks/preflight.yml")
-    check = one_task(pre, lambda t: t.get("register") == "ocpp_csms_legacy_discover")
-    assert argv(check)[:2] == ["systemctl", "show"]
-    assert check["changed_when"] is False
-    assert "LoadState=not-found" in check["failed_when"]
-    assert "ActiveState=inactive" in check["failed_when"]
-    assert not any(role(t, "ocpp_discover") for t in walk_tasks(pre))
-    uninstall = read_yaml(REPO_ROOT / "ansible/playbooks/uninstall.yml")[0]
-    assert all("discover" not in name for name in uninstall["vars"]["ocpp_uninstall_units"])
-    guard = one_task(uninstall["tasks"], lambda t: t.get("register") == "ocpp_uninstall_legacy_unit")
-    assert argv(guard)[:2] == ["systemctl", "show"]
-    assert guard["changed_when"] is False
-    assert "LoadState=not-found" in guard["failed_when"]
-    assert uninstall["tasks"].index(guard) < task_index(
-        uninstall["tasks"], lambda t: action(t, "stat").get("path") == "{{ ocpp_uninstall_private_site }}")
-    for task in walk_tasks(uninstall["tasks"]):
-        if task is guard:
-            continue
-        assert "ocpp-discover" not in str(task)
-        assert "ocpp_discover" not in str(task)
-        assert "ocpp_field_redirect" not in str(task)

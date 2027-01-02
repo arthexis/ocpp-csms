@@ -14,8 +14,6 @@ case "$revision" in *[!0-9a-f]*|'') exit 2;; esac
 sudo -n true
 cd "$root"
 exec ./deploy.sh --no-private-diag-probe -- \
-  -e ocpp_discover_wired_auto=true -e ocpp_discover_interface=eth0 \
-  -e ocpp_csms_wired_interface=eth0 -e ocpp_discover_dhcp_enabled=false \
-  -e '{"ocpp_discover_direct_pair":[],"ocpp_discover_wired_scope":[],"ocpp_discover_duplicate_recovery":[]}' \
+  -e ocpp_csms_wired_interface=eth0 \
   -e ocpp_csms_mcp_default_read=true \
   -e "ocpp_csms_mcp_deployment_checkout=$root" -e "ocpp_csms_mcp_deployment_revision=$revision"

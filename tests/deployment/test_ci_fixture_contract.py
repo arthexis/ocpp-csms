@@ -10,5 +10,3 @@ def test_supported_playbooks_and_ci_fixtures_are_separate():
     assert {"install.yml", "expose.yml", "private-diagnostics.yml", "uninstall.yml",
             "charger-network.yml", "mcp-read-registration.yml"} <= names
     assert not any(name.startswith("ci-") for name in names)
-    assert not list(FIXTURES.glob("ci-discover-*.yml"))
-    assert not list((REPO_ROOT / "ansible/roles/ocpp_discover").rglob("*.yml"))

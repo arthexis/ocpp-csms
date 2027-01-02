@@ -18,13 +18,13 @@ data="$HOME/ocpp-csms-data"
 scratch="$(mktemp -d)"
 [[ ! -e "$owner" && ! -L "$owner" && ! -e "$data" && ! -L "$data" ]]
 # Never depend on the hosted runner's interface name or use its real uplink.
-[[ "$(id -u)" != 0 && ! -e /sys/class/net/ocppci0 && ! -e /etc/systemd/system/ocpp-discover.service ]]
+[[ "$(id -u)" != 0 && ! -e /sys/class/net/ocppci0 ]]
 sudo ip link add ocppci0 type dummy
 trap 'sudo ip link del ocppci0' EXIT
 sudo ip link set ocppci0 up
 [[ -z "$(ip -o -4 addr show dev ocppci0)" ]]
-# Exact preceding release, not a mixed overlay of old Discover tasks.
-BASELINE=e5020096a09872b43ebd81a7c314d5798e13470c
+# Exact preceding release, rather than a mixed source overlay.
+BASELINE=11c18aa6f877fd1c512e51d37af2d0c6cbcaf4fb
 git cat-file -e "$BASELINE^{commit}"
 echo "Configuration comparison baseline $BASELINE"
 export VARIANT TRIAL BASELINE
@@ -38,11 +38,7 @@ for sample in "${samples[@]}"; do
     cd "$scratch/$sample"
     git config --local user.email ci@example.invalid
     git config --local user.name 'CI Fixture'
-    if [[ $VARIANT == before ]]; then
-      fixture=(--no-private-diag-probe -- -e ocpp_discover_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
-    else
-      fixture=(--no-private-diag-probe -- -e ocpp_csms_diagnostics_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
-    fi
+    fixture=(--no-private-diag-probe -- -e ocpp_csms_diagnostics_interface=ocppci0 -e ocpp_csms_host=127.0.0.1)
     run_timed_deploy clean-install handoff "${fixture[@]}"
     assert_current_release
     old="$(readlink -f "$owner/current")"
@@ -52,12 +48,6 @@ for sample in "${samples[@]}"; do
     run_timed_deploy unchanged-reinstall unchanged "${fixture[@]}"
     if [[ $VARIANT == after ]]; then
       test "$(stat -c %z "$upload")" = "$timestamp"
-    fi
-    units=(/etc/systemd/system/ocpp-discover{,-restore}.service)
-    if [[ $VARIANT == before ]]; then
-      metadata="$(stat -c '%i %z' "${units[@]}")"
-    else
-      for unit in "${units[@]}"; do test ! -e "$unit"; done
     fi
     git commit --allow-empty -qm 'fixture: same schema'
     candidate="$owner/releases/$(git rev-parse --short=12 HEAD)"
@@ -71,11 +61,6 @@ for sample in "${samples[@]}"; do
     printf 'invalid staged content\n' > "$unit"
     run_timed_deploy same-schema-activation handoff "${fixture[@]}"
     test "$(sha256sum "$unit")" = "$checksum"
-    if [[ $VARIANT == after ]]; then
-      for unit in "${units[@]}"; do test ! -e "$unit"; done
-    else
-      test "$(stat -c '%i %z' "${units[@]}")" = "$metadata"
-    fi
     assert_current_release
     schema="$(awk '/^CURRENT_SCHEMA_VERSION = / {print $3}' src/ocpp_csms/schema.py)"
     [[ "$schema" =~ ^[1-9][0-9]*$ ]]

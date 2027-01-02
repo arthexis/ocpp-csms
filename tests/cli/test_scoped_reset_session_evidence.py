@@ -52,7 +52,7 @@ def offline(root):
 
 
 @pytest.mark.parametrize("live", [True, False])
-def test_scoped_discovery_reset_preserves_unrelated_and_undo(evidence, live):
+def test_scoped_session_evidence_reset_preserves_unrelated_and_undo(evidence, live):
     before = snapshot(evidence)
     result = reset_live_cp(evidence, "REMOVE") if live else offline(evidence)
     after = snapshot(evidence)

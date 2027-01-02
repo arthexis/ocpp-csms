@@ -151,9 +151,9 @@ def test_configuration_source_breakdown_is_bounded_and_reconciles(monkeypatch, c
     plugin._display = SimpleNamespace(display=output.append)
     clock = [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    for path in ["ocpp_discover/tasks/main.yml:49"] * 2 + [
+    for path in ["ocpp_diagnostics_receiver/tasks/main.yml:49"] * 2 + [
         "ocpp_diagnostics_receiver/tasks/verify.yml:2", "secret.yml:1",
-        "ocpp_discover/tasks/main.yml:secret",
+        "ocpp_diagnostics_receiver/tasks/main.yml:secret",
     ]:
         task = SimpleNamespace(_uuid=path, get_name=lambda: "PRIVATE",
                                get_path=lambda: "/private/" + path)
@@ -165,12 +165,12 @@ def test_configuration_source_breakdown_is_bounded_and_reconciles(monkeypatch, c
     assert all(key not in receipt for key in ("PRIVATE", "/private/", "secret"))
     phases = json.loads(receipt.removeprefix("OCPP_PHASES "))
     config = phases["configuration"]
-    assert config["by_source_us"] == {"discover:49": 250000, "socket:2": 125000, "other": 250000}
+    assert config["by_source_us"] == {"receiver:49": 250000, "socket:2": 125000, "other": 250000}
     assert sum(config["by_source_us"].values()) == config["elapsed_us"]
     summarize = runpy.run_path(str(Path(__file__).with_name("phase_receipt.py")))["summarize"]
     summarize([{"status": 0, "variant": "after", "label": "upgrade",
                 "total": {"elapsed_ms": 800, "handoff_ms": None}, "plays": [phases]}])
-    assert "after upgrade config_discover_ms 1 250.0 250.0 250.0" in capsys.readouterr().out
+    assert "after upgrade config_receiver_ms 1 250.0 250.0 250.0" in capsys.readouterr().out
 
 
 def test_benchmark_pairs_preserve_complete_counterbalanced_samples(capsys):

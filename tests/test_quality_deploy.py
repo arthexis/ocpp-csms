@@ -44,21 +44,12 @@ def test_quality_preview(tmp_path, monkeypatch, capsys):
         main(["--preview"])
 
 
-def test_busy_discover_blocks_writer_update(monkeypatch):
-    recipe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "quality-deploy"))
-    verify = recipe["manual_discover"]
-    monkeypatch.setitem(verify.__globals__, "output", lambda *_: "Type=simple\nActiveState=active")
-    with pytest.raises(SystemExit):
-        verify()
-
-
 def test_handoff_refuses_active_transaction(monkeypatch):
     recipe = runpy.run_path(str(Path(__file__).resolve().parents[1] / "quality-deploy"))
     main = recipe["main"]
     env = main.__globals__
     monkeypatch.setitem(env, "socket", SimpleNamespace(gethostname=lambda: "gway-004"))
     monkeypatch.setitem(env, "os", SimpleNamespace(geteuid=lambda: 1001))
-    monkeypatch.setitem(env, "manual_discover", lambda: None)
     calls = []
 
     def busy():

@@ -117,9 +117,5 @@ elif __name__ == "__main__":
             detail = config["by_source_us"]
             seen = {key.split(":", 1)[0] for key in detail}
             required = {"receiver", "socket"}
-            if record["variant"] == "before":
-                required |= {"discover", "boot", "unit_check"}
-            elif seen & {"discover", "boot", "unit_check", "provision", "dhcp"}:
-                raise SystemExit("Retired Discover configuration executed: " + label)
             if sum(detail.values()) != config["elapsed_us"] or not required <= seen:
                 raise SystemExit("Missing or inconsistent configuration evidence")
