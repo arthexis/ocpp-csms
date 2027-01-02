@@ -16,7 +16,7 @@ run_timed_deploy() (
   receipt="$(mktemp)"
   trap 'rm -f "$receipt"' EXIT
   set +e
-  ./deploy.sh "$@" | tee "$receipt"
+  ./deploy.sh "$@" 2>&1 | tee "$receipt"
   statuses=("${PIPESTATUS[@]}")
   set -e
   evidence_status=0
@@ -27,6 +27,11 @@ run_timed_deploy() (
   fi
   test "$evidence_status" = 0
   test "${statuses[1]}" = 0
+  # A historical baseline may predate the shared controller. The new
+  # checkout must prove it used a compatible installed controller.
+  if [[ -f bootstrap/ANSIBLER.REVISION ]]; then
+    grep -qF 'Ansible controller source=installed core=' "$receipt"
+  fi
   test "$(grep -cE '^OCPP deployment finished in [0-9]+s$' "$receipt")" = 1
   test "$(grep -cE '^OCPP critical handoff time' "$receipt")" = 1
   case "$expected" in

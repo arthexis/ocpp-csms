@@ -197,8 +197,26 @@ jobs:
       - name: Appliance script syntax
         run: sh -n deploy.sh
 
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
       - name: Install Ansible validation tools
         run: python -m pip install ansible-core ansible-lint
+      - name: Verify shared controller source and static contracts
+        run: |
+          set -eu
+          pin=$(cat bootstrap/ANSIBLER.REVISION)
+          source_dir="$RUNNER_TEMP/ansibler-source"
+          git init -q "$source_dir"
+          git -C "$source_dir" fetch --depth=1 https://github.com/arthexis/ansibler.git "$pin"
+          git -C "$source_dir" checkout --detach FETCH_HEAD
+          test "$(git -C "$source_dir" rev-parse HEAD)" = "$pin"
+          for file in controller.sh controller_probe.py run-playbook.sh; do
+            cmp "bootstrap/$file" "$source_dir/bootstrap/$file"
+          done
+          python -m venv "$RUNNER_TEMP/ansibler-lint"
+          "$RUNNER_TEMP/ansibler-lint/bin/python" -m pip install "$source_dir"
+          "$RUNNER_TEMP/ansibler-lint/bin/ansibler" check .
 
       - name: Ansible syntax check
         run: |
@@ -227,8 +245,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Ansible
-        run: python3 -m pip install --user ansible-core
+      - name: Install native Ubuntu Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core
 
       - name: Verify same-schema upgrade and storage integrity
         shell: bash
@@ -284,8 +304,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Ansible
-        run: python3 -m pip install --user ansible-core
+      - name: Install native Ubuntu Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core
 
       - name: Verify isolated new-schema deployment with disposable candidate
         shell: bash
@@ -360,9 +382,8 @@ jobs:
           set -euo pipefail
           test "$GITHUB_ACTIONS" = true
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          python3 -m pip install --user ansible-core
           sudo apt-get update
-          sudo apt-get install -y python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping iputils-ping gcc openssl
+          sudo apt-get install -y ansible-core python3-venv python3-pip python3-jinja2 iproute2 nftables tcpdump dnsmasq-base udhcpc iputils-arping iputils-ping gcc openssl
 
       - name: Verify cold DHCP-to-OCPP proof and rollback on an isolated cable
         shell: bash
@@ -489,7 +510,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: python3 -m pip install --user ansible-core
+      - name: Install native Ubuntu Ansible
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core
       - run: bash tests/deployment/benchmark.sh
       - name: Report median and range in milliseconds
         if: always()

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
-def dispatch(owner_lock_env, tmp_path):
+def dispatch(owner_lock_env, tmp_path, copy_dispatcher):
     # No real Ansible or service mutation, even on a parser regression.
     receipt = tmp_path / "argv.jsonl"
     fake = owner_lock_env.binaries / "ansible-playbook"
@@ -46,17 +46,13 @@ def dispatch(owner_lock_env, tmp_path):
     # literal /etc paths in the test copy are relocated; production has no
     # test hook or environment override for exposure ownership.
     host = tmp_path / "host"
-    host.mkdir()
-    copied = host / "deploy.sh"
-    copied.write_text((ROOT / "deploy.sh").read_text().replace("/etc/", f"{host}/etc/"))
-    helper = host / "src/ocpp_csms/owner_lock.py"
-    helper.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / "src/ocpp_csms/owner_lock.py", helper)
+    copied = copy_dispatcher(host, relocate_etc=True)
+    original_paths = copy_dispatcher(tmp_path / "dispatcher")
 
     # A minimal PATH for testing that pruning is independent of Ansible.
     minimal = tmp_path / "prune-bin"
     minimal.mkdir()
-    for name in ("dirname", "flock"):
+    for name in ("dirname", "flock", "mktemp", "rm"):
         (minimal / name).symlink_to(shutil.which(name))
     for name in ("id", "python3"):
         (minimal / name).symlink_to(owner_lock_env.binaries / name)
@@ -77,7 +73,7 @@ def dispatch(owner_lock_env, tmp_path):
         if without_ansible:
             env["PATH"] = str(minimal)
         result = subprocess.run(
-            ["/bin/sh", str(copied if isolated else ROOT / "deploy.sh"), *args],
+            ["/bin/sh", str(copied if isolated else original_paths), *args],
             cwd=ROOT, env=env, capture_output=True, text=True, timeout=10,
         )
         calls = [json.loads(line) for line in receipt.read_text().splitlines()] if receipt.exists() else []
@@ -321,7 +317,7 @@ def test_prune_bypasses_ansible_and_inherits_canonical_lock(dispatch, options, e
 def test_install_requires_ansible_but_invalid_args_do_not(dispatch):
     result, calls = dispatch.run("--stage-only", without_ansible=True)
     assert result.returncode == 1
-    assert "Missing required command: ansible-playbook" in result.stderr
+    assert "No compatible installed Ansible controller" in result.stderr
     assert calls == []
     result, calls = dispatch.run("--expose=", without_ansible=True)
     assert result.returncode == 2

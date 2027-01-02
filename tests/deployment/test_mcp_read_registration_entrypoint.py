@@ -7,13 +7,13 @@ import subprocess
 import pytest
 
 
-DEPLOY = Path(__file__).resolve().parents[2] / "deploy.sh"
 REVISION = "1" * 40
 DIGEST = "2" * 64
 
 
 @pytest.fixture
-def run_deploy(owner_lock_env):
+def run_deploy(owner_lock_env, tmp_path, copy_dispatcher):
+    deploy = copy_dispatcher(tmp_path / "dispatcher")
     fake_ansible = owner_lock_env.binaries / "ansible-playbook"
     fake_ansible.write_text(
         "#!/bin/sh\n"
@@ -24,7 +24,7 @@ def run_deploy(owner_lock_env):
 
     def invoke(*args):
         return subprocess.run(
-            ["sh", str(DEPLOY), "--mcp-read-only", *args], env=owner_lock_env.env,
+            ["sh", str(deploy), "--mcp-read-only", *args], env=owner_lock_env.env,
             capture_output=True, text=True, check=False, timeout=10,
         )
 

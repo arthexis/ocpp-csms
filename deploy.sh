@@ -207,7 +207,7 @@ run_playbook() {
     execution=$1
     playbook_name=$2
     shift 2
-    set -- ansible-playbook "$ROOT/ansible/playbooks/$playbook_name.yml" -i localhost, -c local "$@"
+    set -- "$ROOT/bootstrap/run-playbook.sh" "$ROOT/ansible/playbooks/$playbook_name.yml" -i localhost, -c local "$@"
     if [ "$execution" = exec ]; then
         exec "$@"
     fi
@@ -307,10 +307,6 @@ dispatch() {
             --root "${lock_path%/.local/state/ocpp-csms/deploy.lock}/.local/share/ocpp-csms" --cli /usr/local/bin/ocpp-csms \
             "$prune_mode" ${prune_json:+"$prune_json"}
     fi
-    command -v ansible-playbook >/dev/null 2>&1 || {
-        printf '%s\n' 'Missing required command: ansible-playbook' >&2
-        exit 1
-    }
     case "$mode" in
         mcp)
             run_playbook exec mcp-read-registration \
