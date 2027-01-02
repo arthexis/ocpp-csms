@@ -32,7 +32,7 @@ if (( TEST_SCHEMA < BASE_SCHEMA )); then
 fi
 (
   cd /tmp/ocpp-csms-base
-  run_timed_deploy clean-install handoff
+  run_timed_deploy clean-install handoff -- -e ocpp_discover_interface=ci-missing-if
   assert_current_release
 )
 sudo systemctl is-active --quiet ocpp-csms.service
@@ -63,8 +63,8 @@ PY
   (umask 0002; run_timed_deploy schema-advance handoff)
   assert_current_release
   test "$(stat -c %a "$HOME/.local/share/ocpp-csms/current/venv/bin/ocpp-csms-mcp")" = 755
-  # Read-only Stage A integration of the installed writer and rendered Discover unit.
-  python3 tests/deployment/discover_storage_contract.py
+  # Read-only installed writer storage check.
+  python3 tests/deployment/csms_storage_contract.py
   test -f "$new_db"
   test "$(stat -c '%d:%i:%s' "$old_db")" = "$old_identity"
   test "$(sha256sum "$old_db" | cut -d' ' -f1)" = "$old_hash"
@@ -194,7 +194,7 @@ test "$snapshot_before" = "$snapshot_after" || {
   echo "::error::Same-schema upgrade changed export/v1 source_id, cursor, or durable events" >&2
   exit 1
 }
-python3 tests/deployment/discover_storage_contract.py
+python3 tests/deployment/csms_storage_contract.py
 echo "PASS: same-schema upgrade preserves SQLite WAL/integrity, allocator, transactions, source_id, cursor and events"
 sudo systemctl is-active --quiet ocpp-csms.service
 sudo systemctl is-enabled --quiet ocpp-csms.service

@@ -9,9 +9,6 @@
       # Stop the activation socket before its service; neither can survive release removal.
       - ocpp-csms-diagnose.socket
       - ocpp-csms-diagnose.service
-      - ocpp-discover-dhcp.service
-      - ocpp-discover-restore.service
-      - ocpp-discover.service
       - ocpp-csms.service
     ocpp_uninstall_private_site: /etc/nginx/conf.d/ocpp-csms-private-diagnostics.conf
     # A crash/failure between disk removal and live reload must be retryable,
@@ -29,6 +26,14 @@
         name: ocpp_csms
         tasks_from: identity
         public: true
+
+    - name: Inspect legacy units before removing shared runtime
+      ansible.builtin.command:
+        argv: [systemctl, show, "{{ item }}", -p, LoadState]
+      loop: [ocpp-discover.service, ocpp-discover-restore.service, ocpp-discover-dhcp.service]
+      register: ocpp_uninstall_legacy_unit
+      changed_when: false
+      failed_when: "'LoadState=not-found' not in ocpp_uninstall_legacy_unit.stdout_lines"
 
     - name: Inspect private diagnostics nginx site before uninstall mutations
       become: true
@@ -212,18 +217,6 @@
         state: absent
       loop: "{{ ocpp_uninstall_units }}"
 
-    - name: Remove managed DHCP configuration but retain lease data
-      become: true
-      ansible.builtin.file:
-        path: /etc/ocpp-discover/charger-dhcp.conf
-        state: absent
-
-    - name: Remove persisted Discover lifecycle selection
-      become: true
-      ansible.builtin.file:
-        path: /etc/ocpp-discover/lifecycle-mode
-        state: absent
-
     - name: Reload systemd service registrations
       become: true
       ansible.builtin.systemd_service:
@@ -236,7 +229,6 @@
         state: absent
       loop:
         - ocpp-csms
-        - ocpp-discover
 
     - name: Remove CSMS nginx site snapshots
       become: true
@@ -316,38 +308,6 @@
         path: "{{ ocpp_uninstall_nginx_pending }}"
         state: absent
       when: ocpp_uninstall_nginx_needs_convergence | bool
-
-    - name: Check active Discover redirect table
-      become: true
-      ansible.builtin.command:
-        argv: [nft, list, table, ip, ocpp_field_redirect]
-      register: ocpp_uninstall_live_redirect
-      changed_when: false
-      failed_when: false
-
-    - name: Remove active Discover-owned redirect table
-      become: true
-      ansible.builtin.command:
-        argv: [nft, delete, table, ip, ocpp_field_redirect]
-      when: ocpp_uninstall_live_redirect.rc == 0
-      changed_when: true
-
-    - name: Check Discover persistent integration
-      become: true
-      ansible.builtin.stat:
-        path: /etc/ocpp-discover/nftables.conf
-      register: ocpp_uninstall_discover_rules
-
-    - name: Remove Discover-owned persistent nftables integration
-      become: true
-      ansible.builtin.command:
-        argv:
-          - "{{ ocpp_csms_runtime_python }}"
-          - -m
-          - ocpp_discover.lifecycle
-          - remove
-      when: ocpp_uninstall_discover_rules.stat.exists
-      changed_when: true
 
     - name: Remove replaceable program releases, not application data
       ansible.builtin.file:

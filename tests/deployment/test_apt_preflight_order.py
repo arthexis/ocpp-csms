@@ -12,8 +12,7 @@ def test_appliance_apt_preflight_precedes_csms_cutover():
     pre = task_index(tasks, lambda t: role(t, "ocpp_csms", "preflight"))
     apt = task_index(tasks, lambda t: "ansible.builtin.apt" in t)
     csms = task_index(tasks, lambda t: role(t, "ocpp_csms"))
-    discover = task_index(tasks, lambda t: role(t, "ocpp_discover"))
-    assert pre < apt < csms < discover
+    assert pre < apt < csms
     packages = action(tasks[apt], "apt")
     assert packages["cache_valid_time"] == 3600
     assert packages["update_cache"] is True
@@ -23,7 +22,7 @@ def test_appliance_apt_preflight_precedes_csms_cutover():
 
 
 def test_roles_do_not_install_packages_after_cutover():
-    for name in ("ocpp_csms", "ocpp_discover"):
+    for name in ("ocpp_csms", "ocpp_diagnostics_receiver"):
         for path in (REPO_ROOT / f"ansible/roles/{name}/tasks").glob("*.yml"):
             for task in walk_tasks(read_yaml(path)):
                 assert "ansible.builtin.apt" not in task, path
@@ -32,29 +31,32 @@ def test_roles_do_not_install_packages_after_cutover():
                         assert value.get("update_cache") is not True, path
 
 
-def test_optional_discover_packages_share_preflight():
+def test_discover_only_packages_and_role_are_no_longer_installed():
     packages = action(one_task(_install(), lambda t: "ansible.builtin.apt" in t), "apt")["name"]
-    assert "iputils-arping" in packages and "ocpp_discover_direct_pair" in packages
-    assert "dnsmasq-base" in packages and "ocpp_discover_dhcp_enabled" in packages
+    assert all(package not in packages for package in ("tcpdump", "iputils-arping", "dnsmasq-base"))
+    assert all(not role(t, "ocpp_discover") for t in walk_tasks(_install()))
+    assert all(package in packages for package in ("nginx", "openssl", "iproute2", "acl", "nftables"))
 
 
-def test_dhcp_is_opt_in_and_stage_only_never_converges_discover():
-    tasks = _install()
-    apt = task_index(tasks, lambda t: "ansible.builtin.apt" in t)
-    guard = task_index(tasks, lambda t: any("dhcp_guard.py" in arg for arg in argv(t)))
-    writer = task_index(tasks, lambda t: role(t, "ocpp_csms"))
-    assert apt < guard < writer
-    assert tasks[guard]["changed_when"] is False
-    assert "ocpp_discover_dhcp_enabled | default(false) | bool" in conditions(tasks[guard])
-    stage = "not (ocpp_csms_stage_only | default(false) | bool)"
-    assert stage in conditions(tasks[guard])
-    assert stage in action(tasks[apt], "apt")["name"]
-    assert stage in conditions(one_task(tasks, lambda t: role(t, "ocpp_discover")))
-    root = REPO_ROOT / "ansible/roles/ocpp_discover"
-    assert read_yaml(root / "defaults/main.yml")["ocpp_discover_dhcp_enabled"] is False
-    dhcp = read_yaml(root / "tasks/dhcp.yml")
-    for task in walk_tasks(dhcp):
-        unit = action(task, "systemd_service")
-        if unit:
-            assert unit["name"] == "ocpp-discover-dhcp.service"
-    assert one_task(dhcp, lambda t: "block" in t)["when"] == "ocpp_discover_dhcp_enabled | bool"
+def test_csms_install_and_uninstall_do_not_manage_legacy_units_or_network():
+    pre = read_yaml(REPO_ROOT / "ansible/roles/ocpp_csms/tasks/preflight.yml")
+    check = one_task(pre, lambda t: t.get("register") == "ocpp_csms_legacy_discover")
+    assert argv(check)[:2] == ["systemctl", "show"]
+    assert check["changed_when"] is False
+    assert "LoadState=not-found" in check["failed_when"]
+    assert "ActiveState=inactive" in check["failed_when"]
+    assert not any(role(t, "ocpp_discover") for t in walk_tasks(pre))
+    uninstall = read_yaml(REPO_ROOT / "ansible/playbooks/uninstall.yml")[0]
+    assert all("discover" not in name for name in uninstall["vars"]["ocpp_uninstall_units"])
+    guard = one_task(uninstall["tasks"], lambda t: t.get("register") == "ocpp_uninstall_legacy_unit")
+    assert argv(guard)[:2] == ["systemctl", "show"]
+    assert guard["changed_when"] is False
+    assert "LoadState=not-found" in guard["failed_when"]
+    assert uninstall["tasks"].index(guard) < task_index(
+        uninstall["tasks"], lambda t: action(t, "stat").get("path") == "{{ ocpp_uninstall_private_site }}")
+    for task in walk_tasks(uninstall["tasks"]):
+        if task is guard:
+            continue
+        assert "ocpp-discover" not in str(task)
+        assert "ocpp_discover" not in str(task)
+        assert "ocpp_field_redirect" not in str(task)

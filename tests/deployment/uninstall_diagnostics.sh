@@ -130,7 +130,7 @@ run_timed_deploy reinstall-after-uninstall handoff --no-private-diag-probe
 assert_current_release
 sudo systemctl is-active --quiet ocpp-csms-diagnose.socket
 test "$(stat -c '%d:%i' "$db")" = "$db_id"
-python3 tests/deployment/discover_storage_contract.py
+python3 tests/deployment/csms_storage_contract.py
 sudo grep -F 'another application' "$unrelated" >/dev/null
 sudo grep -F 'diagnostic evidence' "$archive" >/dev/null
 sudo grep -F 'TLS evidence' "$tls" >/dev/null

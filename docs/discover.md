@@ -2,6 +2,8 @@
 
 [Operator handbook](operations.md)
 
+> Legacy reference for previously installed Discover. Since CSMS 0.2.0 it is no longer provisioned or removed by Ansible. These historical instructions describe the old installer; qualify and retire each existing installation manually before changing its network configuration.
+
 For fixed plaintext endpoints on dedicated Ethernet, observe before changing networking. See [wired discovery](wired-discover.md) for shared and routed Ethernet.
 
 ## First-response checks

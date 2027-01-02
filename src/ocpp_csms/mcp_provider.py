@@ -13,7 +13,7 @@ from typing import Any
 from ocpp_csms.evidence.store import DATABASE_FILENAME
 from ocpp_csms.schema import CURRENT_SCHEMA_VERSION
 from ocpp_csms.status import appliance_status
-from ocpp_csms import mcp_commands
+from ocpp_csms import __version__, mcp_commands
 
 PROTOCOL = "2025-03-26"
 MAX_MESSAGE = 131072
@@ -230,7 +230,7 @@ def dispatch(data_dir: Path, request: Any, *, enable_execute: bool = False) -> d
     if method == "initialize" and isinstance(params, dict):
         response["result"] = {
             "protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
-            "serverInfo": {"name": "ocpp-csms-mcp", "version": "0.1.0"},
+            "serverInfo": {"name": "ocpp-csms-mcp", "version": __version__},
         }
     elif method == "tools/list":
         response["result"] = {"tools": tools(enable_execute=enable_execute)}
