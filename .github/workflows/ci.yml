@@ -125,6 +125,17 @@ jobs:
         run: |
           ocpp-csms --help >/dev/null
 
+      - name: Acquire reviewed Remote provider contract for compatibility tests
+        run: |
+          set -eu
+          pin=d4845ecd1bfc39fa332a63765918c10d9676782c
+          source="$RUNNER_TEMP/gway-provider-contract"
+          git init -q "$source"
+          git -C "$source" fetch --depth=1 https://github.com/arthexis/gway-remote.git "$pin"
+          git -C "$source" checkout --detach FETCH_HEAD
+          test "$(git -C "$source" rev-parse HEAD)" = "$pin"
+          echo "GWAY_REMOTE_SOURCE=$source" >> "$GITHUB_ENV"
+
       - name: CSMS tests
         run: timeout --signal=TERM --kill-after=10s 300s python -m pytest -n 2 -vv tests --ignore=tests/ansible
 

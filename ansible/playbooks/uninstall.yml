@@ -172,11 +172,41 @@
         mode: "0600"
       when: ocpp_uninstall_nginx_needs_convergence | bool
 
-    - name: Withdraw CSMS-owned provider before uninstalling its release
+    - name: Inspect existing CSMS registration before uninstall
       become: true
-      ansible.builtin.file:
+      ansible.builtin.stat:
         path: "{{ ocpp_csms_mcp_manifest_path }}"
-        state: absent
+        follow: false
+      register: ocpp_csms_mcp_existing
+
+    - name: Refuse unsafe CSMS registration
+      ansible.builtin.assert:
+        that:
+          - ocpp_csms_mcp_existing.stat.isreg | default(false)
+          - not (ocpp_csms_mcp_existing.stat.islnk | default(false))
+          - ocpp_csms_mcp_existing.stat.uid == 0
+          - not (ocpp_csms_mcp_existing.stat.wgrp | default(true))
+          - not (ocpp_csms_mcp_existing.stat.woth | default(true))
+          - ocpp_csms_mcp_existing.stat.size <= 8192
+      when: ocpp_csms_mcp_existing.stat.exists
+
+    - name: Read previous CSMS registration before uninstall
+      become: true
+      ansible.builtin.slurp:
+        src: "{{ ocpp_csms_mcp_manifest_path }}"
+      register: ocpp_csms_mcp_previous
+      when: ocpp_csms_mcp_existing.stat.exists
+      no_log: true
+
+    - name: Choose installed provider lifecycle before removing runtime
+      ansible.builtin.include_role:
+        name: ocpp_csms
+        tasks_from: mcp_remote_backend
+
+    - name: Withdraw CSMS-owned provider before uninstalling its release
+      ansible.builtin.include_role:
+        name: ocpp_csms
+        tasks_from: mcp_withdraw
 
     - name: Remove CSMS-owned persisted provider policy
       become: true

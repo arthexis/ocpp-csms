@@ -2,15 +2,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
-from pathlib import Path
-import re
-import stat
-import socket
 import pwd
+import re
+import socket
+import stat
 import subprocess
 import sys
+from pathlib import Path
 
 
 def deployment_declaration(checkout: str, revision: str) -> dict:
@@ -84,6 +85,26 @@ def manifest(executable: str, revision: str, data_dir: str, mode: str,
     return result
 
 
+def read_registration(executable: str, revision: str, data_dir: str) -> dict:
+    """Render the installed read-only provider declaration for GWay Remote."""
+    manifest(executable, revision, data_dir, "read")
+    path = Path(executable)
+    root = path.parents[4]
+    stable = root / "current/venv/bin/ocpp-csms-mcp"
+    if stable.resolve(strict=True) != path:
+        raise ValueError("provider does not match active release")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    from ocpp_csms.mcp_provider import tools
+    return {"schema_version": 1, "source_id": "ocpp", "revision": revision,
+            "transport": {"type": "stdio", "executable": str(stable),
+                          "argv": [str(stable), "--data-dir", data_dir],
+                          "executable_sha256": digest.hexdigest()},
+            "tools": tools(enable_execute=False)}
+
+
 def check_previous(previous: dict, current: Path, data_dir: str, max_mode: str = "execute") -> None:
     if type(previous) is not dict or not current.is_symlink():
         raise ValueError("no previous registration")
@@ -137,6 +158,10 @@ def main():
     render.add_argument("--deployment-checkout")
     render.add_argument("--deployment-revision")
     render.add_argument("--retain-deployment", action="store_true")
+    declaration = subs.add_parser("render-registration")
+    declaration.add_argument("--executable", required=True)
+    declaration.add_argument("--revision", required=True)
+    declaration.add_argument("--data-dir", required=True)
     prior = subs.add_parser("check-previous")
     prior.add_argument("--current", type=Path, required=True)
     prior.add_argument("--data-dir", required=True)
@@ -161,6 +186,8 @@ def main():
                     raise ValueError("oversized provider manifest")
                 declaration = retained_declaration(json.loads(raw))
             print(json.dumps(manifest(args.executable, args.revision, args.data_dir, args.mode, declaration), sort_keys=True))
+        elif args.command == "render-registration":
+            print(json.dumps(read_registration(args.executable, args.revision, args.data_dir), sort_keys=True))
         elif args.command == "check-previous":
             raw = sys.stdin.read(8193)
             if len(raw) > 8192:

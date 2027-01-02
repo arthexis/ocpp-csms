@@ -100,11 +100,20 @@
   changed_when: false
   when: ocpp_csms_mcp_effective_enabled | bool
 
+- name: Select the supported provider lifecycle before handoff
+  ansible.builtin.include_tasks: mcp_remote_backend.yml
+
+- name: Determine native read-only provider compatibility
+  ansible.builtin.set_fact:
+    ocpp_csms_mcp_native_read: >-
+      {{ (ocpp_csms_remote_provider_available | bool)
+         and (ocpp_csms_mcp_effective_enabled | bool)
+         and not (ocpp_csms_mcp_effective_execute | bool)
+         and (ocpp_csms_mcp_deployment_checkout is none)
+         and ('deployment' not in (ocpp_csms_mcp_candidate.stdout | default('{}') | from_json)) }}
+
 - name: Withdraw provider when registration is disabled or execute permission is reduced
-  become: true
-  ansible.builtin.file:
-    path: "{{ ocpp_csms_mcp_manifest_path }}"
-    state: absent
+  ansible.builtin.include_tasks: mcp_withdraw.yml
   when:
     - ocpp_csms_mcp_existing.stat.exists | default(false)
     - not (ocpp_csms_mcp_effective_enabled | bool) or not (ocpp_csms_mcp_restore_safe | bool)
